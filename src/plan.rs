@@ -327,7 +327,10 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         bp_title,
         bp_sub1,
         bp_sub2,
-        weak_pending: weak && !conf,
+        // build()'s conf defaults every BP row to accepted, so the pending
+        // flag (not !conf) is what marks a weak match awaiting confirm -
+        // the same predicate the weak_pending tally keys on.
+        weak_pending: weak && r.pending_confirm,
     }
 }
 
@@ -698,6 +701,34 @@ mod tests {
         assert_eq!(p.quota, "F \u{2192} SC");
         assert_eq!(p.fate, "weak \u{2192} SC");
         assert_eq!(p.bp_dur.as_deref(), Some("\u{2014}"));
+    }
+
+    #[test]
+    fn plan_row_strip_fields() {
+        // clean BP match: the compare card's lines come from the routed
+        // entry and the chosen variant; nothing pending, no buttons.
+        let r = routed_basic();
+        let p = plan_row(0, &r, true, false);
+        assert_eq!(p.sc_sub, "Sant \u{00b7} 4:02");
+        assert_eq!(p.bp_title, "Bassface \u{2014} Original Mix");
+        assert_eq!(p.bp_sub1, "Sant");
+        assert_eq!(p.bp_sub2, "4:02 \u{00b7} FLAC");
+        assert!(!p.weak_pending);
+
+        // weak + pending_confirm: the strip's confirm buttons light up.
+        let mut r2 = routed_basic();
+        r2.tier = Some(MatchTier::Weak);
+        r2.pending_confirm = true;
+        let p2 = plan_row(0, &r2, true, false);
+        assert!(p2.weak_pending);
+        assert!(!p2.bp_title.is_empty());
+
+        // rejected weak → SC as-is: no BP card, no buttons.
+        let mut r3 = routed_basic();
+        r3.tier = Some(MatchTier::Weak);
+        let p3 = plan_row(0, &r3, false, false);
+        assert!(p3.bp_title.is_empty());
+        assert!(!p3.weak_pending);
     }
 
     #[test]
