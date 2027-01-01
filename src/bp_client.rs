@@ -1440,18 +1440,16 @@ pub fn search_candidates(
             pool = Some((name, lane_rows.clone()));
         }
     }
-    if let Some((pname, prows)) = pool {
-        if used.is_none() {
-            if let Some(l) = log.as_mut() {
-                l(&format!(
-                    "bp_match: no search recalled the title — keeping {} best-effort results ({}) for the gate to judge",
-                    prows.len(),
-                    lane_plain(pname)
-                ));
-            }
-            used = Some(pname.to_string());
-            rows = prows;
+    if used.is_none() && let Some((pname, prows)) = pool {
+        if let Some(l) = log.as_mut() {
+            l(&format!(
+                "bp_match: no search recalled the title — keeping {} best-effort results ({}) for the gate to judge",
+                prows.len(),
+                lane_plain(pname)
+            ));
         }
+        used = Some(pname.to_string());
+        rows = prows;
     }
     cache.map.insert(key, (used.clone(), rows.clone()));
     (used, rows)
