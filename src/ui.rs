@@ -157,6 +157,23 @@ fn measure(ui: &Ui, rt: RichText) -> f32 {
         .x
 }
 
+/// Shorten `s` with a trailing ellipsis until it paints on ONE line
+/// within `max_w` (Extend wrap would otherwise bleed into neighbours).
+fn fit1(ui: &Ui, s: &str, size: f32, max_w: f32) -> String {
+    if measure(ui, RichText::new(s).size(size).monospace()) <= max_w {
+        return s.to_string();
+    }
+    let mut n = s.chars().count();
+    while n > 1 {
+        n -= 1;
+        let t: String = s.chars().take(n).collect();
+        if measure(ui, RichText::new(format!("{t}\u{2026}")).size(size).monospace()) <= max_w {
+            return format!("{t}\u{2026}");
+        }
+    }
+    "\u{2026}".to_string()
+}
+
 /// Paint text vertically centered on `cy`; returns painted width.
 fn paint_t(ui: &Ui, x: f32, cy: f32, rt: RichText, max_w: f32) -> f32 {
     let gal = WidgetText::from(rt)
@@ -675,8 +692,9 @@ impl CentralPanelish {
                     ],
                     Stroke::new(1.0_f32, pal.line),
                 );
+                // cols are table-relative; paint_t works in absolute coords
+                let cols = table_cols(tb.width()).map(|c| c + tb.min.x);
                 {
-                    let cols = table_cols(tb.width());
                     let y = tb.min.y + HDR_H / 2.0;
                     let heads = ["#", "from", "soundcloud track", "beatport track", "sc dur", "bp dur", "fmt", "quota", "why / verdict"];
                     for (i, h) in heads.iter().enumerate() {
@@ -724,7 +742,7 @@ impl CentralPanelish {
                                 pal.line.r(), pal.line.g(), pal.line.b(), 120)),
                         );
                     }
-                    paint_row(ui, pal, row, r, cols_of(tb.width()));
+                    paint_row(ui, pal, row, r, cols);
                     if resp.clicked() {
                         app.sel = i;
                     }
@@ -738,10 +756,6 @@ impl CentralPanelish {
                 paint_strip(ui, pal, st, rows.get(app.sel), app);
             });
     }
-}
-
-fn cols_of(w: f32) -> [f32; 9] {
-    table_cols(w)
 }
 
 // ------------------------------------------------------------- row paint
@@ -780,35 +794,55 @@ fn paint_row(ui: &Ui, pal: &Pal, row: &PlanRow, r: egui::Rect, cols: [f32; 9]) {
         None => (row.before.clone(), String::new()),
     };
     let mut x = bx;
+    let cut_w = if !cut.is_empty() {
+        measure(ui, RichText::new(&cut).size(12.0).color(pal.cut).monospace())
+    } else {
+        0.0
+    };
     if !pre.is_empty() {
+        let pre_fit = fit1(ui, &pre, 12.0, (bw - cut_w - 4.0).max(30.0));
         x += paint_t(
             ui,
             x,
             cy,
-            RichText::new(pre).size(12.0).color(pal.text).monospace(),
+            RichText::new(pre_fit).size(12.0).color(pal.text).monospace(),
             bw,
         ) + 2.0;
     }
     if !cut.is_empty() {
+        let cut_fit = fit1(ui, &cut, 12.0, (bw - (x - bx)).max(20.0));
         paint_t(
             ui,
             x,
             cy,
-            RichText::new(cut).size(12.0).color(pal.cut).monospace(),
-            (bw - (x - bx)).max(20.0),
+            RichText::new(cut_fit).size(12.0).color(pal.cut).monospace(),
+            bw - (x - bx),
         );
     }
 
     // after (+ chips)
     let ax = cols[3];
     let aw = cols[4] - cols[3] - 14.0;
+    let chip_w = row
+        .after_ask
+        .as_ref()
+        .map(|ch| {
+            let label = if ch == "dup" {
+                "dup"
+            } else {
+                row.ask.as_deref().unwrap_or(ch)
+            };
+            measure(ui, RichText::new(label).size(10.0).monospace()) + 12.0
+        })
+        .unwrap_or(0.0);
     let mut x = ax;
     if !row.after.is_empty() {
+        let after_fit = fit1(ui, &row.after, 12.0, (aw - chip_w - 8.0).max(30.0));
         x += paint_t(
             ui,
             x,
             cy,
-            RichText::new(&row.after).size(12.0).color(pal.text).monospace(),
+            RichText::new(after_fit).size(12.0).color(pal.text).monospace(),
             aw,
         ) + 8.0;
     }
@@ -865,19 +899,21 @@ fn paint_row(ui: &Ui, pal: &Pal, row: &PlanRow, r: egui::Rect, cols: [f32; 9]) {
         48.0,
     );
     // quota
+    let q_fit = fit1(ui, &row.quota, 10.5, cols[8] - cols[7] - 12.0);
     paint_t(
         ui,
         cols[7],
         cy,
-        RichText::new(&row.quota).size(10.5).color(pal.text2).monospace(),
+        RichText::new(q_fit).size(10.5).color(pal.text2).monospace(),
         cols[8] - cols[7] - 12.0,
     );
     // why
+    let why_fit = fit1(ui, &row.why, 10.5, r.max.x - cols[8] - 14.0);
     paint_t(
         ui,
         cols[8],
         cy,
-        RichText::new(&row.why).size(10.5).color(pal.text3).monospace(),
+        RichText::new(why_fit).size(10.5).color(pal.text3).monospace(),
         r.max.x - cols[8] - 14.0,
     );
 }
@@ -917,8 +953,8 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             let mut cy = sc_r.min.y + 16.0;
             paint_t(ui, sc_r.min.x + pad, cy, RichText::new("SOUNDCLOUD").size(9.5).color(pal.sc).strong().monospace(), sc_w);
             cy += 20.0;
-            cy += paint_t(ui, sc_r.min.x + pad, cy, RichText::new(s.sc_title).size(12.0).color(pal.text).monospace(), sc_w - pad * 2.0).max(16.0) + 4.0;
-            paint_t(ui, sc_r.min.x + pad, cy, RichText::new(s.sc_sub).size(10.5).color(pal.text3).monospace(), sc_w - pad * 2.0);
+            cy += paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &s.sc_title, 12.0, sc_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), sc_w - pad * 2.0).max(16.0) + 4.0;
+            paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &s.sc_sub, 10.5, sc_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), sc_w - pad * 2.0);
 
             // verdict card
             let vd_r = egui::Rect::from_min_size(egui::pos2(sc_r.max.x + gap, y0), Vec2::new(vd_w, h));
@@ -988,9 +1024,9 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             let mut cy = bp_r.min.y + 16.0;
             paint_t(ui, bp_r.min.x + pad, cy, RichText::new("BEATPORT").size(9.5).color(pal.bp).strong().monospace(), bp_w);
             cy += 20.0;
-            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(s.bp_title).size(12.0).color(pal.text).monospace(), bp_w - pad * 2.0).max(16.0) + 4.0;
-            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(s.bp_sub1).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0).max(14.0) + 3.0;
-            paint_t(ui, bp_r.min.x + pad, cy, RichText::new(s.bp_sub2).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0);
+            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &s.bp_title, 12.0, bp_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), bp_w - pad * 2.0).max(16.0) + 4.0;
+            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &s.bp_sub1, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0).max(14.0) + 3.0;
+            paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &s.bp_sub2, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0);
         }
         None => {
             // no BP candidate - as-is card
@@ -1071,7 +1107,7 @@ impl App {
             ui.add_sized(
                 Vec2::new(ui.available_width(), 26.0),
                 egui::TextEdit::singleline(&mut self.url)
-                    .hint_text("paste beatport / soundcloud / youtube link\u{2026}".to_string())
+                    .hint_text("paste bp / sc / yt link\u{2026}".to_string())
                     .font(FontId::new(10.5, FontFamily::Name("__jbmono".into()))),
             );
             ui.add_space(5.0);
