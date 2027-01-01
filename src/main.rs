@@ -1,3 +1,9 @@
+// Windowless like the pyw it replaces: without this the exe is
+// console-subsystem (PE 3) and every launch from a console-less host
+// allocates a fresh Windows Terminal. The app logs to its own pane;
+// --version/--help still print when a console caller is attached.
+#![windows_subsystem = "windows"]
+
 mod bp_client;
 mod clean;
 mod config;
