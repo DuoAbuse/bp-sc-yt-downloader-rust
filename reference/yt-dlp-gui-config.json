@@ -1,0 +1,66 @@
+{
+  "folder": "C:\\Music\\Soundcould Playlists",
+  "format": "mp3",
+  "quality": "best",
+  "embed_meta": true,
+  "embed_cover": true,
+  "cookies": "zen",
+  "cookie_file": "",
+  "urls": "https://on.soundcloud.com/UxBDANxrfRNLlQoQWh",
+  "playlists": [
+    {
+      "url": "https://soundcloud.com/lvga_mp3/sets/hard-techno-v2",
+      "name": "",
+      "folder": "",
+      "on": false,
+      "sc_title": "HARD-TECHNO-v2"
+    }
+  ],
+  "clean_freedl": true,
+  "yt_retry": true,
+  "skip_seen": true,
+  "window": {
+    "x": -1287,
+    "y": 0,
+    "w": 1278,
+    "h": 1401
+  },
+  "opt_panel": "",
+  "throttle": true,
+  "rl_retry": true,
+  "throttle_min": 1.0,
+  "throttle_max": 1.5,
+  "rekordbox_sync": {
+    "auto_apply": false,
+    "parent_folder": ""
+  },
+  "source_mode": "auto",
+  "bp_lane": "stream",
+  "auto_weak": false,
+  "bp_only": false,
+  "bp_overflow": [
+    "sc"
+  ],
+  "bp_subfolder": true,
+  "bp_redo_flac": false,
+  "bp_duration_tol": 10.0,
+  "bp_throttle": 0.5,
+  "bp_quota": {
+    "flac": 0,
+    "aac": 0,
+    "day": "2026-12-31"
+  },
+  "clean_cats": {
+    "freedl": true,
+    "premiere": true,
+    "credit": true,
+    "censor": true,
+    "buymark": true,
+    "official": true,
+    "promoout": true,
+    "fold": true,
+    "mangled": true
+  },
+  "weak_edit_sc": true,
+  "zen_profile": "C:\\Users\\Luka\\AppData\\Roaming\\Zen"
+}

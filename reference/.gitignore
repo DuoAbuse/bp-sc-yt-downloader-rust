@@ -1,0 +1,7 @@
+# Runtime artifacts — not source (Round 9)
+bp-plan-last.json
+beatport-tokens-link.json
+_probe/*_run/
+_probe/*_smoke/
+__pycache__/
+*.pyc
