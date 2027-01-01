@@ -189,6 +189,16 @@ fn paint_t(ui: &Ui, x: f32, cy: f32, rt: RichText, max_w: f32) -> f32 {
     w.min(max_w)
 }
 
+/// Galley height of `rt` wrapped at `max_w` - the cy step for stacked
+/// lines. paint_t returns WIDTH (the table's x-advancers need it), so a
+/// stacked strip line must ask here, not reuse the return value.
+fn text_h(ui: &Ui, rt: RichText, max_w: f32) -> f32 {
+    WidgetText::from(rt)
+        .into_galley(ui, Some(TextWrapMode::Extend), max_w, FontSelection::Default)
+        .size()
+        .y
+}
+
 fn pill(ui: &Ui, rect: egui::Rect, fill: Color32, border: Option<Color32>, r: f32) {
     ui.painter().rect_filled(rect, Rounding::same(r), fill);
     if let Some(c) = border {
@@ -1032,8 +1042,11 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         };
         paint_t(ui, x, cy, RichText::new(format!("NO BEATPORT CANDIDATE \u{00b7} {plat} AS-IS")).size(9.5).color(col).strong().monospace(), st.width());
         cy += 20.0;
-        cy += paint_t(ui, x, cy, RichText::new(&row.before).size(12.0).color(pal.text).monospace(), st.width() - pad * 2.0).max(16.0) + 4.0;
-        paint_t(ui, x, cy, RichText::new(&row.why).size(10.5).color(pal.text3).monospace(), st.width() - pad * 2.0);
+        let tit = RichText::new(&row.before).size(12.0).color(pal.text).monospace();
+        let tw = st.width() - pad * 2.0;
+        paint_t(ui, x, cy, tit.clone(), tw);
+        cy += text_h(ui, tit, tw).max(16.0) + 4.0;
+        paint_t(ui, x, cy, RichText::new(&row.why).size(10.5).color(pal.text3).monospace(), tw);
     } else {
             let total_w = st.width() - pad * 2.0;
             let sc_w = total_w * 0.30;
@@ -1049,8 +1062,11 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             let mut cy = sc_r.min.y + 16.0;
             paint_t(ui, sc_r.min.x + pad, cy, RichText::new("SOUNDCLOUD").size(9.5).color(pal.sc).strong().monospace(), sc_w);
             cy += 20.0;
-            cy += paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.before, 12.0, sc_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), sc_w - pad * 2.0).max(16.0) + 4.0;
-            paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, sc_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), sc_w - pad * 2.0);
+            let sc_t = RichText::new(fit1(ui, &row.before, 12.0, sc_w - pad * 2.0)).size(12.0).color(pal.text).monospace();
+            let sc_tw = sc_w - pad * 2.0;
+            paint_t(ui, sc_r.min.x + pad, cy, sc_t.clone(), sc_tw);
+            cy += text_h(ui, sc_t, sc_tw).max(16.0) + 4.0;
+            paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, sc_tw)).size(10.5).color(pal.text3).monospace(), sc_tw);
 
             // verdict card
             let vd_r = egui::Rect::from_min_size(egui::pos2(sc_r.max.x + gap, y0), Vec2::new(vd_w, h));
@@ -1060,7 +1076,10 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             paint_t(ui, vx, cy, RichText::new("VERDICT").size(9.5).color(pal.text3).strong().monospace(), vd_w);
             cy += 18.0;
             if row.weak_pending {
-                cy += paint_t(ui, vx, cy, RichText::new("WEAK \u{00b7} pending confirm").size(12.0).color(pal.weak).strong().monospace(), vd_w - pad * 2.0).max(16.0) + 6.0;
+                let ver = RichText::new("WEAK \u{00b7} pending confirm").size(12.0).color(pal.weak).strong().monospace();
+                let ver_tw = vd_w - pad * 2.0;
+                paint_t(ui, vx, cy, ver.clone(), ver_tw);
+                cy += text_h(ui, ver, ver_tw).max(16.0) + 6.0;
                 // signature chips (single row, truncated)
                 let mut sx = vx;
                 let max_x = vd_r.max.x - pad;
@@ -1110,7 +1129,10 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
                     MatchTier::Weak => pal.weak,
                     MatchTier::None => pal.text2,
                 };
-                cy += paint_t(ui, vx, cy, RichText::new(tier_txt).size(12.0).color(tier_col).strong().monospace(), vd_w - pad * 2.0).max(16.0) + 6.0;
+                let tier = RichText::new(tier_txt).size(12.0).color(tier_col).strong().monospace();
+                let tier_tw = vd_w - pad * 2.0;
+                paint_t(ui, vx, cy, tier.clone(), tier_tw);
+                cy += text_h(ui, tier, tier_tw).max(16.0) + 6.0;
                 let g = RichText::new(&row.why).size(10.5).color(pal.text2).monospace();
                 let gal = WidgetText::from(g)
                     .into_galley(ui, Some(TextWrapMode::Extend), vd_w - pad * 2.0, FontSelection::Default);
@@ -1124,9 +1146,14 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             let mut cy = bp_r.min.y + 16.0;
             paint_t(ui, bp_r.min.x + pad, cy, RichText::new("BEATPORT").size(9.5).color(pal.bp).strong().monospace(), bp_w);
             cy += 20.0;
-            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_title, 12.0, bp_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), bp_w - pad * 2.0).max(16.0) + 4.0;
-            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_sub1, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0).max(14.0) + 3.0;
-            paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_sub2, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0);
+            let bp_tw = bp_w - pad * 2.0;
+            let bp_t = RichText::new(fit1(ui, &row.bp_title, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
+            paint_t(ui, bp_r.min.x + pad, cy, bp_t.clone(), bp_tw);
+            cy += text_h(ui, bp_t, bp_tw).max(16.0) + 4.0;
+            let bp_s1 = RichText::new(fit1(ui, &row.bp_sub1, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace();
+            paint_t(ui, bp_r.min.x + pad, cy, bp_s1.clone(), bp_tw);
+            cy += text_h(ui, bp_s1, bp_tw).max(14.0) + 3.0;
+            paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_sub2, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
     }
 }
 
