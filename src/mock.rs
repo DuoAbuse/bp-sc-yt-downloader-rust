@@ -1,6 +1,7 @@
-//! Mock plan data - the 8 rows from design/layout-b-preview.html
-//! (row 1 real plan data, rows 2-8 synthetic), plus the compare strip
-//! and log lines. Replaced by real plan output as the engines are ported.
+//! Mock plan data - the 8 rows from design/layout-b-preview.html. Seeded
+//! until real plan rows arrive; each row carries its compare-strip lines
+//! (row 1 keeps the design's Klangkuenstler pair, the rest follow the same
+//! shape). mock::log seeds the log pane.
 
 use crate::model::{MatchTier, PlanRow, Platform};
 
@@ -18,6 +19,11 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "flac".into(), quota: "credit full \u{00b7} weak".into(),
             why: "credit full; same recording; |dur| 79.1s; ISRC diff; rank 0.65".into(),
             tier: MatchTier::Weak, dup: false,
+            sc_sub: "klangkuenstler \u{00b7} 2024 \u{00b7} 3:54".into(),
+            bp_title: "Toter Schmetterling (Extended Mix)".into(),
+            bp_sub1: "Sant, KlangKuenstler \u{00b7} Outworld \u{00b7} 2025".into(),
+            bp_sub2: "156 BPM \u{00b7} 8A \u{00b7} Hard Techno \u{00b7} 5:13 \u{00b7} FLAC".into(),
+            weak_pending: true,
         },
         PlanRow {
             idx: 2, from: Platform::Beatport,
@@ -29,6 +35,11 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "flac".into(), quota: "credit full".into(),
             why: "credit full; same recording; duration match; ISRC match; rank 0.94".into(),
             tier: MatchTier::Exact, dup: false,
+            sc_sub: "Sant \u{00b7} 4:02".into(),
+            bp_title: "Bassface (Original Mix)".into(),
+            bp_sub1: "Sant \u{00b7} -".into(),
+            bp_sub2: "4:02 \u{00b7} flac".into(),
+            weak_pending: false,
         },
         PlanRow {
             idx: 3, from: Platform::Beatport,
@@ -39,6 +50,11 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "flac".into(), quota: "credit full".into(),
             why: "credit full; same recording; duration match; rank 0.88".into(),
             tier: MatchTier::Strong, dup: false,
+            sc_sub: "Klangkuenstler \u{00b7} 3:58".into(),
+            bp_title: "Totenbeschauer (Original Mix)".into(),
+            bp_sub1: "Klangkuenstler \u{00b7} -".into(),
+            bp_sub2: "3:58 \u{00b7} flac".into(),
+            weak_pending: false,
         },
         PlanRow {
             idx: 4, from: Platform::SoundCloud,
@@ -49,6 +65,11 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "mp3".into(), quota: "as-is".into(),
             why: "no BP match in 100 candidates; duration 3:41".into(),
             tier: MatchTier::Strong, dup: false,
+            sc_sub: "Drumcorruption \u{00b7} 3:41".into(),
+            bp_title: String::new(),
+            bp_sub1: String::new(),
+            bp_sub2: String::new(),
+            weak_pending: false,
         },
         PlanRow {
             idx: 5, from: Platform::SoundCloud,
@@ -61,6 +82,11 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "mp3".into(), quota: "F \u{2192} SC".into(),
             why: "BP WEAK rejected - SC fallback; duration match".into(),
             tier: MatchTier::Weak, dup: false,
+            sc_sub: "Sant & Dorkeda \u{00b7} 4:15".into(),
+            bp_title: String::new(),
+            bp_sub1: String::new(),
+            bp_sub2: String::new(),
+            weak_pending: false,
         },
         PlanRow {
             idx: 6, from: Platform::Beatport,
@@ -73,6 +99,11 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "flac".into(), quota: "credit partial".into(),
             why: "duplicate of #2 - on disk, archive hit".into(),
             tier: MatchTier::Strong, dup: true,
+            sc_sub: "Act of Fools \u{00b7} 3:33".into(),
+            bp_title: "Hammer (Original Mix)".into(),
+            bp_sub1: "Act of Fools \u{00b7} -".into(),
+            bp_sub2: "3:33 \u{00b7} flac".into(),
+            weak_pending: false,
         },
         PlanRow {
             idx: 7, from: Platform::YouTube,
@@ -85,6 +116,11 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "mp3".into(), quota: "as-is".into(),
             why: "DRM-blocked on SC - YouTube fallback; premiere label stripped".into(),
             tier: MatchTier::Strong, dup: false,
+            sc_sub: "Schattenfaenger \u{00b7} 4:48".into(),
+            bp_title: String::new(),
+            bp_sub1: String::new(),
+            bp_sub2: String::new(),
+            weak_pending: false,
         },
         PlanRow {
             idx: 8, from: Platform::Beatport,
@@ -95,42 +131,13 @@ pub fn rows() -> Vec<PlanRow> {
             fmt: "aac".into(), quota: "credit aac".into(),
             why: "FLAC quota hit - AAC 256 overflow".into(),
             tier: MatchTier::Strong, dup: false,
+            sc_sub: "Acid Hans \u{00b7} 3:29".into(),
+            bp_title: "Treiber (Extended Mix)".into(),
+            bp_sub1: "Acid Hans \u{00b7} -".into(),
+            bp_sub2: "3:29 \u{00b7} aac".into(),
+            weak_pending: false,
         },
     ]
-}
-
-pub struct CompareStrip {
-    pub sc_title: &'static str,
-    pub sc_sub: &'static str,
-    pub bp_title: &'static str,
-    pub bp_sub1: &'static str,
-    pub bp_sub2: &'static str,
-    pub weak: bool,
-    pub sigs: &'static [&'static str],
-}
-
-/// Compare-strip data; only row 1 carries a full BP candidate compare
-/// (like the preview). None = no BP candidate for that row.
-pub fn strip(row_idx: usize) -> Option<CompareStrip> {
-    if row_idx != 0 {
-        return None;
-    }
-    Some(CompareStrip {
-        sc_title: "Klangkuenstler ft. Sant - Toter Schmetterling",
-        sc_sub: "klangkuenstler \u{00b7} 2024 \u{00b7} 3:54",
-        bp_title: "Toter Schmetterling (Extended Mix)",
-        bp_sub1: "Sant, KlangKuenstler \u{00b7} Outworld \u{00b7} 2025",
-        bp_sub2: "156 BPM \u{00b7} 8A \u{00b7} Hard Techno \u{00b7} 5:13 \u{00b7} FLAC",
-        weak: true,
-        sigs: &[
-            "credit full",
-            "same recording",
-            "duration off 79.1s",
-            "ISRC diff",
-            "year unknown",
-            "rank 0.65",
-        ],
-    })
 }
 
 pub fn log() -> Vec<(String, String)> {

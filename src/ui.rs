@@ -1007,8 +1007,22 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         return;
     };
 
-    match mock::strip(row.idx.saturating_sub(1)) {
-        Some(s) => {
+    if row.bp_title.is_empty() {
+        // no BP candidate - as-is card
+        card(ui, pal, st);
+        let x = st.min.x + pad;
+        let mut cy = st.min.y + 18.0;
+        let plat = row.from.code();
+        let col = match row.from {
+            Platform::Beatport => pal.bp,
+            Platform::SoundCloud => pal.sc,
+            Platform::YouTube => pal.yt,
+        };
+        paint_t(ui, x, cy, RichText::new(format!("NO BEATPORT CANDIDATE \u{00b7} {plat} AS-IS")).size(9.5).color(col).strong().monospace(), st.width());
+        cy += 20.0;
+        cy += paint_t(ui, x, cy, RichText::new(&row.before).size(12.0).color(pal.text).monospace(), st.width() - pad * 2.0).max(16.0) + 4.0;
+        paint_t(ui, x, cy, RichText::new(&row.why).size(10.5).color(pal.text3).monospace(), st.width() - pad * 2.0);
+    } else {
             let total_w = st.width() - pad * 2.0;
             let sc_w = total_w * 0.30;
             let vd_w = total_w * 0.34;
@@ -1023,8 +1037,8 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             let mut cy = sc_r.min.y + 16.0;
             paint_t(ui, sc_r.min.x + pad, cy, RichText::new("SOUNDCLOUD").size(9.5).color(pal.sc).strong().monospace(), sc_w);
             cy += 20.0;
-            cy += paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &s.sc_title, 12.0, sc_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), sc_w - pad * 2.0).max(16.0) + 4.0;
-            paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &s.sc_sub, 10.5, sc_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), sc_w - pad * 2.0);
+            cy += paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.before, 12.0, sc_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), sc_w - pad * 2.0).max(16.0) + 4.0;
+            paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, sc_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), sc_w - pad * 2.0);
 
             // verdict card
             let vd_r = egui::Rect::from_min_size(egui::pos2(sc_r.max.x + gap, y0), Vec2::new(vd_w, h));
@@ -1033,13 +1047,13 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             let vx = vd_r.min.x + pad;
             paint_t(ui, vx, cy, RichText::new("VERDICT").size(9.5).color(pal.text3).strong().monospace(), vd_w);
             cy += 18.0;
-            if s.weak {
+            if row.weak_pending {
                 cy += paint_t(ui, vx, cy, RichText::new("WEAK \u{00b7} pending confirm").size(12.0).color(pal.weak).strong().monospace(), vd_w - pad * 2.0).max(16.0) + 6.0;
                 // signature chips (single row, truncated)
                 let mut sx = vx;
                 let max_x = vd_r.max.x - pad;
-                for sig in s.sigs {
-                    let t = RichText::new(*sig).size(9.5).color(pal.text2).monospace();
+                for sig in row.why.split(';').map(str::trim).filter(|t| !t.is_empty()) {
+                    let t = RichText::new(sig).size(9.5).color(pal.text2).monospace();
                     let w = measure(ui, t.clone()) + 12.0;
                     if sx + w > max_x {
                         break;
@@ -1056,8 +1070,9 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
                 if c1 {
                     if let Some(r) = app.plan.rows.get_mut(app.sel) {
                         r.tier = MatchTier::Strong;
+                        r.weak_pending = false;
                     }
-                    app.log("ok", &format!("[plan] #{} weak accepted - BP {}", row.idx, s.bp_title));
+                    app.log("ok", &format!("[plan] #{} weak accepted - BP {}", row.idx, row.bp_title));
                     ctx_repaint(ui);
                 }
                 let (_, c2) = button_pill(ui, pal, bx + w1 + 8.0, by, "Reject \u{2192} SC", pal.red, "strip_rej");
@@ -1065,6 +1080,7 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
                     if let Some(r) = app.plan.rows.get_mut(app.sel) {
                         r.tier = MatchTier::Exact;
                         r.quota = "F \u{2192} SC".into();
+                        r.weak_pending = false;
                     }
                     app.log("ok", &format!("[plan] #{} weak rejected - SC fallback", row.idx));
                     ctx_repaint(ui);
@@ -1096,26 +1112,9 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             let mut cy = bp_r.min.y + 16.0;
             paint_t(ui, bp_r.min.x + pad, cy, RichText::new("BEATPORT").size(9.5).color(pal.bp).strong().monospace(), bp_w);
             cy += 20.0;
-            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &s.bp_title, 12.0, bp_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), bp_w - pad * 2.0).max(16.0) + 4.0;
-            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &s.bp_sub1, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0).max(14.0) + 3.0;
-            paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &s.bp_sub2, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0);
-        }
-        None => {
-            // no BP candidate - as-is card
-            card(ui, pal, st);
-            let x = st.min.x + pad;
-            let mut cy = st.min.y + 18.0;
-            let plat = row.from.code();
-            let col = match row.from {
-                Platform::Beatport => pal.bp,
-                Platform::SoundCloud => pal.sc,
-                Platform::YouTube => pal.yt,
-            };
-            paint_t(ui, x, cy, RichText::new(format!("NO BEATPORT CANDIDATE \u{00b7} {plat} AS-IS")).size(9.5).color(col).strong().monospace(), st.width());
-            cy += 20.0;
-            cy += paint_t(ui, x, cy, RichText::new(&row.before).size(12.0).color(pal.text).monospace(), st.width() - pad * 2.0).max(16.0) + 4.0;
-            paint_t(ui, x, cy, RichText::new(&row.why).size(10.5).color(pal.text3).monospace(), st.width() - pad * 2.0);
-        }
+            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_title, 12.0, bp_w - pad * 2.0)).size(12.0).color(pal.text).monospace(), bp_w - pad * 2.0).max(16.0) + 4.0;
+            cy += paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_sub1, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0).max(14.0) + 3.0;
+            paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_sub2, 10.5, bp_w - pad * 2.0)).size(10.5).color(pal.text3).monospace(), bp_w - pad * 2.0);
     }
 }
 

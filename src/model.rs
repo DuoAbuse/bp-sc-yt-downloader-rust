@@ -159,4 +159,13 @@ pub struct PlanRow {
     pub why: String,
     pub tier: MatchTier,
     pub dup: bool,
+    /// Compare-strip data (the detail strip under the table). The SC card's
+    /// title is `before`; these are its sub-line and the BP card's lines.
+    /// Empty `bp_title` = no BP candidate: the strip degrades to the as-is
+    /// card. `weak_pending` shows the verdict card's confirm buttons.
+    pub sc_sub: String,
+    pub bp_title: String,
+    pub bp_sub1: String,
+    pub bp_sub2: String,
+    pub weak_pending: bool,
 }

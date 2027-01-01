@@ -246,6 +246,58 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         None
     };
 
+    // compare-strip data: a BP row compares the chosen variant against the
+    // upload (sub1 = credit/label/year, sub2 = bpm/key/genre/duration/fmt);
+    // SC/YT/rejected rows leave bp_title empty and the strip degrades to the
+    // as-is card. sc_sub is the entry's credit line + duration.
+    let (bp_title, bp_sub1, bp_sub2) = if frm == Platform::Beatport && !cv.title.is_empty() {
+        let mut s1: Vec<String> = Vec::new();
+        if !cv.artist.is_empty() {
+            s1.push(cv.artist.clone());
+        }
+        if !cv.label.is_empty() {
+            s1.push(cv.label.clone());
+        }
+        if !cv.year.is_empty() {
+            s1.push(cv.year.clone());
+        }
+        let mut s2: Vec<String> = Vec::new();
+        if let Some(b) = cv.bpm {
+            if b > 0.0 {
+                s2.push(format!("{} BPM", b as i64));
+            }
+        }
+        if !cv.key.is_empty() {
+            s2.push(cv.key.clone());
+        }
+        if !cv.genre.is_empty() {
+            s2.push(cv.genre.clone());
+        }
+        let cd = fmt_dur(cv.duration);
+        if !cd.is_empty() {
+            s2.push(cd);
+        }
+        s2.push(fmt.clone());
+        (pair_raw.clone(), s1.join(" \u{00b7} "), s2.join(" \u{00b7} "))
+    } else {
+        (String::new(), String::new(), String::new())
+    };
+    let sc_sub = {
+        let who = if !r.entry.artist.is_empty() {
+            &r.entry.artist
+        } else {
+            &r.entry.author
+        };
+        let mut s: Vec<String> = Vec::new();
+        if !who.is_empty() {
+            s.push(who.to_string());
+        }
+        if !sc_dur.is_empty() {
+            s.push(sc_dur.clone());
+        }
+        s.join(" \u{00b7} ")
+    };
+
     PlanRow {
         idx: r.idx.parse::<usize>().unwrap_or(i + 1),
         from: frm,
@@ -271,6 +323,11 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         why,
         tier: tier_of(r.tier),
         dup: is_dup,
+        sc_sub,
+        bp_title,
+        bp_sub1,
+        bp_sub2,
+        weak_pending: weak && !conf,
     }
 }
 
