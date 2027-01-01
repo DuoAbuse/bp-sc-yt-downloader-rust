@@ -10,6 +10,8 @@ use egui::{
     Visuals, Vec2, WidgetText,
 };
 
+use crate::bp_auth;
+use crate::bp_client::{self, ProQuota};
 use crate::config::Config;
 use crate::links;
 use crate::matcher::{self, Batch};
@@ -19,6 +21,7 @@ use crate::plan::Plan;
 use crate::routing::Routed;
 use crate::tools;
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 const RAIL_W: f32 = 268.0;
 const TOPBAR_H: f32 = 42.0;
@@ -119,11 +122,11 @@ fn setup_fonts(cx: &Context) {
     let mut f = FontDefinitions::default();
     f.font_data.insert(
         "__jbmono".into(),
-        FontData::from_static(include_bytes!("fonts/JetBrainsMono-Regular.ttf")).into(),
+        FontData::from_static(include_bytes!("fonts/JetBrainsMono-Regular.ttf")),
     );
     f.font_data.insert(
         "__jbmono_b".into(),
-        FontData::from_static(include_bytes!("fonts/JetBrainsMono-Bold.ttf")).into(),
+        FontData::from_static(include_bytes!("fonts/JetBrainsMono-Bold.ttf")),
     );
     for fam in [FontFamily::Proportional, FontFamily::Monospace] {
         let e = f.families.entry(fam).or_default();
@@ -302,6 +305,31 @@ pub struct App {
     startup_log: Arc<Mutex<Vec<(String, String)>>>,
     /// The routed rows behind the current plan (empty for the mock).
     routed: Vec<Routed>,
+    // sign-in (streaming account) - the topbar pill toggles the popover
+    signin_open: bool,
+    signin_user: String,
+    signin_pass: String,
+    signin_show: bool,
+    /// A sign-in worker is running (the pill says "signing in...").
+    signin_busy: bool,
+    /// Per-account status line shown in the topbar ghost text.
+    signin_status: String,
+    signin_verdict: Option<(bool, String)>,
+    signin_rx: Option<mpsc::Receiver<SigninResult>>,
+    /// The pro lane's quota state (pe.me() flatten) - the quota pill
+    /// renders it; None = not signed in / not yet probed.
+    pro_verified: Option<ProQuota>,
+    pro_rx: Option<mpsc::Receiver<Option<ProQuota>>>,
+}
+
+/// Sign-in worker result: log events + the per-account status line.
+struct SigninResult {
+    events: Vec<(String, String)>,
+    status: String,
+    verdict: String,
+    ok: bool,
+    /// "sign in" closes the popover on completion; "test" keeps it open.
+    close: bool,
 }
 
 const FORMATS: [&str; 6] = ["flac", "mp3", "m4a", "opus", "keep", "mp4"];
@@ -335,7 +363,35 @@ impl App {
             cfg.clean_promoout,
             cfg.clean_fold,
         ];
-        let app = Self {
+        // pro quota probe: a session file means the pro lane can be live -
+        // fetch /api/account/me (pe.me) so the quota pill renders real
+        // numbers; a rotated Set-Cookie is persisted back.
+        let pro_rx = if bp_client::session_file().is_file() {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let (tok, ck) = bp_client::load_session(&bp_client::session_file());
+                let Some(tok) = tok else {
+                    let _ = tx.send(None);
+                    return;
+                };
+                let pro = bp_client::ProClient::new(Some(tok), ck);
+                match pro.me() {
+                    Ok((me, cookie)) => {
+                        if let Some(c) = cookie {
+                            let _ = bp_client::save_session_cookie(&c, &bp_client::session_file());
+                        }
+                        let _ = tx.send(Some(bp_client::quota_view(&me)));
+                    }
+                    Err(_) => {
+                        let _ = tx.send(None);
+                    }
+                }
+            });
+            Some(rx)
+        } else {
+            None
+        };
+        Self {
             startup_log: {
                 // pyw _startup_updates (L13818) + grill q5/q13 install-if-
                 // missing: one best-effort startup pass - ensure both tools
@@ -391,9 +447,18 @@ impl App {
             busy: false,
             rx: None,
             routed: Vec::new(),
+            signin_open: false,
+            signin_user: String::new(),
+            signin_pass: String::new(),
+            signin_show: false,
+            signin_busy: false,
+            signin_status: String::new(),
+            signin_verdict: None,
+            signin_rx: None,
+            pro_verified: None,
+            pro_rx,
             cfg,
-        };
-        app
+        }
     }
 
     fn push_cfg(&mut self) {
@@ -468,6 +533,94 @@ impl App {
         self.accepted = true;
         self.log("ok", &format!("[plan] {n} weak rejected - SC fallback"));
     }
+
+    /// Spawn the sign-in worker (the engine's login dance). "sign in"
+    /// closes the popover on completion; "test" keeps it open with a
+    /// checking verdict. Writes to the plain token file (engine parity:
+    /// the LINK file still wins on read).
+    fn spawn_signin(&mut self, close: bool) {
+        let user = self.signin_user.trim().to_string();
+        if user.is_empty() || self.signin_pass.is_empty() {
+            self.signin_verdict =
+                Some((false, "enter a username and password first.".to_string()));
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.signin_rx = Some(rx);
+        self.signin_busy = true;
+        self.signin_status = "signing in...".to_string();
+        if !close {
+            self.signin_verdict =
+                Some((true, "checking the login - nothing downloads...".to_string()));
+        }
+        let pass = self.signin_pass.clone();
+        std::thread::spawn(move || {
+            let mut events: Vec<(String, String)> = Vec::new();
+            let mut log = |s: String| events.push(("bp_auth".to_string(), s));
+            let (ok, status, verdict) = match bp_auth::login(
+                &crate::net::Http::new(),
+                &user,
+                &pass,
+                &bp_client::token_file(),
+                &mut log,
+            ) {
+                Ok(_) => (
+                    true,
+                    format!("{user} - signed in"),
+                    format!("{user} - signed in (lane: My Streaming)"),
+                ),
+                Err(e) => (
+                    false,
+                    format!("{user} - failed"),
+                    format!("{user} - failed: {e}"),
+                ),
+            };
+            let _ = tx.send(SigninResult {
+                events,
+                status,
+                verdict,
+                ok,
+                close,
+            });
+        });
+    }
+
+    /// pyw's quota pill: the demo-limit line when authenticated (py's
+    /// `or "?"` quirk renders a 0/None counter as "?"), plus the reset
+    /// countdown to local midnight; else the not-signed-in line.
+    fn quota_label(&self) -> String {
+        let Some(q) = self.pro_verified.as_ref().filter(|q| q.authenticated) else {
+            return "PRO: not signed in".to_string();
+        };
+        let fl = |v: i64| if v != 0 { v.to_string() } else { "?".to_string() };
+        let lo = |v: Option<i64>| match v {
+            Some(n) if n != 0 => n.to_string(),
+            _ => "?".to_string(),
+        };
+        let mut s = format!(
+            "PRO demo: {}/{} FLAC \u{00b7} {}/{} downloads (site meter, 24 h)",
+            fl(q.flac_used_today),
+            lo(q.flac_daily_limit),
+            fl(q.used_today),
+            lo(q.daily_limit),
+        );
+        if let Some(ms) = until_midnight_ms() {
+            s += &format!(
+                " \u{00b7} resets in {}h {}m",
+                ms / 3_600_000,
+                (ms % 3_600_000) / 60_000
+            );
+        }
+        s
+    }
+}
+
+/// pyw's countdown: milliseconds until local midnight.
+fn until_midnight_ms() -> Option<u64> {
+    let now = chrono::Local::now();
+    let next = now.date_naive().succ_opt()?.and_time(chrono::NaiveTime::MIN);
+    let ms = (next - now.naive_local()).num_milliseconds();
+    (ms > 0).then_some(ms as u64)
 }
 
 impl eframe::App for App {
@@ -522,6 +675,67 @@ impl eframe::App for App {
             }
         }
 
+        // ------------------------------------------- sign-in worker poll
+        if let Some(rx) = self.signin_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.signin_rx = None;
+                    self.signin_busy = false;
+                    for (tag, msg) in &res.events {
+                        self.log(tag, msg);
+                    }
+                    self.signin_status = res.status.clone();
+                    self.signin_verdict = Some((res.ok, res.verdict.clone()));
+                    if res.close {
+                        self.signin_open = false;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.signin_rx = None;
+                    self.signin_busy = false;
+                    self.log("warn", "[sign-in] worker died without a result");
+                }
+            }
+        }
+
+        // --------------------------------------------- pro quota worker poll
+        if self.pro_rx.is_some() {
+            let mut keep = true;
+            if let Some(rx) = self.pro_rx.as_ref() {
+                match rx.try_recv() {
+                    Ok(q) => {
+                        self.pro_verified = q;
+                        if self.pro_verified.is_none() {
+                            self.log(
+                                "warn",
+                                "[pro] account/me failed - quota pill shows not signed in",
+                            );
+                        }
+                        keep = false;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        // worker died (panicked) - stop polling
+                        keep = false;
+                    }
+                }
+            }
+            if keep {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        // the quota countdown repaints every 30 s (pyw parity)
+        if self
+            .pro_verified
+            .as_ref()
+            .is_some_and(|q| q.authenticated)
+        {
+            ctx.request_repaint_after(Duration::from_secs(30));
+        }
+
         // ---------------------------------------------------- log strip
         TopBottomPanel::bottom("log")
             .frame(
@@ -552,29 +766,6 @@ impl eframe::App for App {
                         rect.max.x - x - 24.0,
                     );
                 }
-            });
-
-        // --------------------------------------------------------- rail
-        SidePanel::left("rail")
-            .exact_width(RAIL_W)
-            .resizable(false)
-            .frame(
-                Frame::none().fill(pal.bg)
-                    .inner_margin(Margin {
-                        left: 12.0,
-                        right: 10.0,
-                        top: 8.0,
-                        bottom: 8.0,
-                    })
-                    .stroke(Stroke::new(1.0_f32, pal.line))
-                    .shadow(egui::epaint::Shadow::NONE),
-            )
-            .show(ctx, |ui| {
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.rail(ui, &pal);
-                    });
             });
 
         // ------------------------------------------------------- topbar
@@ -608,7 +799,7 @@ impl eframe::App for App {
                     .size(11.0)
                     .color(pal.text3)
                     .monospace();
-                paint_t(ui, x, cy + 1.0, sub, 400.0);
+                let sub_x = x;
 
                 // right cluster
                 let mut rx = rect.max.x - 14.0;
@@ -636,20 +827,68 @@ impl eframe::App for App {
                     ctx.request_repaint();
                 }
                 rx -= 26.0 + 16.0;
-                // sign-in pill
-                let signin = RichText::new("Sign in \u{2197}").size(11.5).color(pal.text2).monospace();
+                // lane ghost + sign-in status (pyw's ghost line, left of
+                // the pills)
+                let mut ghost = bp_client::lane_status(&self.cfg.lane);
+                if !self.signin_status.is_empty() {
+                    ghost.push_str("  ");
+                    ghost.push_str(&self.signin_status);
+                }
+                // pyw parity: the ghost is fit-capped at 210 px (pyw's
+                // _fit_px). paint_t's Extend galley paints through its
+                // max_w instead of truncating, so cut the string here -
+                // word-safe, at the last space whose prefix + ellipsis
+                // still fits. Without the cap the PRO-lane ghost (~277 px)
+                // drags the whole right cluster - seg included - into the
+                // brand on a 1280-logical window.
+                if measure(ui, RichText::new(ghost.clone()).size(10.5).color(pal.text3).monospace())
+                    > 210.0
+                {
+                    let bytes = ghost.as_bytes();
+                    let mut best = None;
+                    for i in (1..ghost.len()).rev() {
+                        if bytes[i] == b' ' {
+                            let cand = format!("{}…", &ghost[..i]);
+                            if measure(
+                                ui,
+                                RichText::new(cand.clone())
+                                    .size(10.5)
+                                    .color(pal.text3)
+                                    .monospace(),
+                            ) <= 210.0
+                            {
+                                best = Some(cand);
+                                break;
+                            }
+                        }
+                    }
+                    ghost = best.unwrap_or_else(|| format!("{}…", &ghost[..20.min(ghost.len())]));
+                }
+                let gt = RichText::new(ghost).size(10.5).color(pal.text3).monospace();
+                let gw = measure(ui, gt.clone());
+                paint_t(ui, rx - gw, cy, gt, gw);
+                rx -= gw + 16.0;
+                // sign-in pill - toggles the popover
+                let signin = RichText::new(if self.signin_busy {
+                    "Signing in..."
+                } else {
+                    "Sign in"
+                })
+                .size(11.5)
+                .color(pal.text2)
+                .monospace();
                 let sw = measure(ui, signin.clone()) + 20.0;
                 let pill_rect =
                     egui::Rect::from_center_size(egui::pos2(rx - sw / 2.0, cy), Vec2::new(sw, 26.0));
                 let resp = ui.interact(pill_rect, ui.make_persistent_id("signin"), egui::Sense::click());
                 pill(ui, pill_rect, pal.band, Some(if resp.hovered() { pal.accent } else { pal.line }), 13.0);
                 paint_t(ui, pill_rect.center().x - measure(ui, signin.clone()) / 2.0, cy, signin, sw);
+                if resp.clicked() {
+                    self.signin_open = !self.signin_open;
+                }
                 rx -= sw + 16.0;
-                // quota pill
-                let quota = RichText::new("BP quota 8/10 \u{00b7} 2 credits")
-                    .size(11.5)
-                    .color(pal.text2)
-                    .monospace();
+                // quota pill - the live pro meter (pe.quota_view)
+                let quota = RichText::new(self.quota_label()).size(11.5).color(pal.text2).monospace();
                 let qw = measure(ui, quota.clone()) + 20.0;
                 let q_rect =
                     egui::Rect::from_center_size(egui::pos2(rx - qw / 2.0, cy), Vec2::new(qw, 26.0));
@@ -670,6 +909,12 @@ impl eframe::App for App {
                     egui::pos2(rx - seg_w / 2.0, cy),
                     Vec2::new(seg_w, seg_h),
                 );
+                // the subtitle yields when the right cluster (quota pill is
+                // the long one) leaves no room between brand and seg
+                let sub_w = measure(ui, sub.clone());
+                if seg_rect.min.x - 14.0 - sub_x >= sub_w {
+                    paint_t(ui, sub_x, cy + 1.0, sub, sub_w);
+                }
                 pill(ui, seg_rect, pal.band, Some(pal.line), 8.0);
                 let mut cx = seg_rect.min.x + 2.0;
                 for (i, (val, lab)) in LANES.iter().enumerate() {
@@ -698,6 +943,136 @@ impl eframe::App for App {
                     cx += cw;
                 }
             });
+
+        // --------------------------------------------------------- rail
+        SidePanel::left("rail")
+            .exact_width(RAIL_W)
+            .resizable(false)
+            .frame(
+                Frame::none().fill(pal.bg)
+                    .inner_margin(Margin {
+                        left: 12.0,
+                        right: 10.0,
+                        top: 8.0,
+                        bottom: 8.0,
+                    })
+                    .stroke(Stroke::new(1.0_f32, pal.line))
+                    .shadow(egui::epaint::Shadow::NONE),
+            )
+            .show(ctx, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.rail(ui, &pal);
+                    });
+            });
+
+        // ------------------------------------------------- sign-in popover
+        if self.signin_open {
+            egui::Window::new("Sign in with Beatport")
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, TOPBAR_H + 8.0))
+                .resizable(false)
+                .collapsible(false)
+                .title_bar(false)
+                .frame(
+                    Frame::group(&ctx.style())
+                        .fill(pal.bg2)
+                        .stroke(Stroke::new(1.0_f32, pal.line))
+                        .shadow(egui::epaint::Shadow::NONE),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    ui.label(
+                        RichText::new("beatport account")
+                            .size(12.5)
+                            .strong()
+                            .color(pal.text)
+                            .monospace(),
+                    );
+                    ui.label(
+                        RichText::new("streaming login - the engine's --login dance")
+                            .size(10.0)
+                            .color(pal.text3)
+                            .monospace(),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("username / email").size(10.5).color(pal.text3).monospace());
+                    ui.add_sized(
+                        Vec2::new(ui.available_width(), 26.0),
+                        egui::TextEdit::singleline(&mut self.signin_user)
+                            .font(FontId::new(11.0, FontFamily::Name("__jbmono".into()))),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("password").size(10.5).color(pal.text3).monospace());
+                    ui.add_sized(
+                        Vec2::new(ui.available_width(), 26.0),
+                        egui::TextEdit::singleline(&mut self.signin_pass)
+                            .password(!self.signin_show)
+                            .font(FontId::new(11.0, FontFamily::Name("__jbmono".into()))),
+                    );
+                    ui.checkbox(
+                        &mut self.signin_show,
+                        RichText::new("show password").size(10.5).color(pal.text2).monospace(),
+                    );
+                    if let Some((ok, msg)) = &self.signin_verdict {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {msg}",
+                                if *ok { "\u{2713}" } else { "\u{2717}" }
+                            ))
+                            .size(10.5)
+                            .color(if *ok {
+                                Color32::from_rgb(0x7e, 0xc8, 0x8a)
+                            } else {
+                                Color32::from_rgb(0xe5, 0x76, 0x6b)
+                            })
+                            .monospace(),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let sign = egui::Button::new(
+                            RichText::new(if self.signin_busy {
+                                "signing in..."
+                            } else {
+                                "Sign in"
+                            })
+                            .size(11.5)
+                            .color(Color32::WHITE)
+                            .monospace(),
+                        )
+                        .fill(pal.accent)
+                        .min_size(Vec2::new(90.0, 26.0));
+                        if ui.add_enabled(!self.signin_busy, sign).clicked() {
+                            self.spawn_signin(true);
+                        }
+                        let test = egui::Button::new(
+                            RichText::new("Test").size(11.5).color(pal.text2).monospace(),
+                        )
+                        .fill(pal.band)
+                        .stroke(Stroke::new(1.0_f32, pal.line))
+                        .min_size(Vec2::new(70.0, 26.0));
+                        if ui.add_enabled(!self.signin_busy, test).clicked() {
+                            self.spawn_signin(false);
+                        }
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let cancel = egui::Button::new(
+                                    RichText::new("Cancel").size(11.5).color(pal.text2).monospace(),
+                                )
+                                .fill(pal.band)
+                                .stroke(Stroke::new(1.0_f32, pal.line))
+                                .min_size(Vec2::new(70.0, 26.0));
+                                if ui.add_enabled(!self.signin_busy, cancel).clicked() {
+                                    self.signin_open = false;
+                                }
+                            },
+                        );
+                    });
+                });
+        }
 
         // ------------------------------------------------------ central
         CentralPanelish::show(ctx, &pal, self);

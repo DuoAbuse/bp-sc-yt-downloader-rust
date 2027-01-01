@@ -4,6 +4,7 @@
 // --version/--help still print when a console caller is attached.
 #![windows_subsystem = "windows"]
 
+mod bp_auth;
 mod bp_client;
 mod clean;
 mod config;

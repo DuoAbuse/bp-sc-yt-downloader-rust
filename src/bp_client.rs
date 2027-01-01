@@ -20,9 +20,9 @@
 //! first-wins dedupe by id. `match_entry` adds the gate on top.
 //!
 //! Documented deviations from the python:
-//! * Pro cookie-jar rotation is not persisted — `net.rs` does not surface
-//!   response headers, so a Set-Cookie rotation is invisible; the harvested
-//!   cookie is sent as-is.
+//! * Pro cookie-jar rotation is persisted only on the me() call —
+//!   `ProClient::me` surfaces Set-Cookie (the search path still sends the
+//!   harvested cookie as-is).
 //! * No global rate bucket (`bucket` was the 2.2.8 fan-out knob; the Rust
 //!   path is serial — per-client throttle only).
 //! * `X-Client-Tab-Id` is derived from nanos^pid (32 hex) instead of uuid4.
@@ -32,9 +32,9 @@
 //!   placeholders become `""` (Option fields keep `None`).
 //! * `track_from_result` parses `duration` immediately (py defers it to
 //!   `pro_row`); `pro_row` stays as the lane/channel/source stamper.
-//! * ensure_token's login branch (expired + credentials given) is phase-3
-//!   (`--login` flow); for now an expired token without a usable refresh
-//!   degrades the lane with a note.
+//! * ensure_token's login branch (expired + credentials given) is the
+//!   topbar sign-in flow (`bp_auth::login`); an expired token without a
+//!   usable refresh degrades the lane with a note until sign-in.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -43,7 +43,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::config::Config;
 use crate::gate::{self, GateResult, DUR_NEAR, DUR_OK};
@@ -57,6 +57,7 @@ use crate::net::{self, Http};
 
 pub const API_BASE: &str = "https://api.beatport.com/v4";
 pub const TOKEN_URL: &str = "https://api.beatport.com/v4/auth/o/token/";
+pub const LOGIN_URL: &str = "https://api.beatport.com/v4/auth/login/";
 pub const PRO_BASE: &str = "https://beatport-downloader.com";
 
 /// 2026-12-27 window-drift fix: the account lane's /catalog/search/ caps
@@ -67,7 +68,7 @@ pub const PRO_PER_PAGE: u32 = 25;
 pub const PRO_THROTTLE_S: f64 = 0.4;
 pub const SESSION_COOKIE: &str = "beatport_account_session";
 
-const STREAM_UA: &str =
+pub const STREAM_UA: &str =
     concat!("BeatportDownloaderGUI/", env!("CARGO_PKG_VERSION"), " (lane2 engine; Windows)");
 const PRO_UA: &str =
     concat!("BeatportDownloaderGUI/", env!("CARGO_PKG_VERSION"), " (lane1 PRO engine; Windows)");
@@ -88,15 +89,70 @@ pub fn token_file() -> PathBuf {
     bpdl_dir().join("beatport-tokens.json")
 }
 
-/// pyw persists the scraped client id beside the tokens; the BP auth flow
-/// (phase 3) writes it.
-#[allow(dead_code)]
+/// pyw persists the scraped client id beside the tokens; `bp_auth` writes
+/// it after every successful scrape.
 pub fn client_id_file() -> PathBuf {
     bpdl_dir().join("beatport-client-id.json")
 }
 
 pub fn session_file() -> PathBuf {
     bpdl_dir().join("beatport-pro-session.json")
+}
+
+pub fn link_token_file() -> PathBuf {
+    bpdl_dir().join("beatport-tokens-link.json")
+}
+
+/// engine's LINK-first token read: beatport-tokens-link.json wins when
+/// present, else beatport-tokens.json.
+pub fn token_path() -> PathBuf {
+    let link = link_token_file();
+    if link.is_file() {
+        link
+    } else {
+        token_file()
+    }
+}
+
+/// pyw `_lane_stream_resolved`: either token file counts.
+pub fn stream_token_present() -> bool {
+    token_file().is_file() || link_token_file().is_file()
+}
+
+/// pe's session-file write (the pro-login harvest writes token + cookie;
+/// the GUI's future pro sign-in rides the same shape).
+#[allow(dead_code)] // test + future pro sign-in write path
+pub fn save_session(token: &str, cookie: Option<&str>, path: &Path) -> Result<(), String> {
+    let mut obj = Map::new();
+    obj.insert("token".to_string(), Value::String(token.to_string()));
+    obj.insert(
+        "cookie".to_string(),
+        Value::String(cookie.unwrap_or("").to_string()),
+    );
+    obj.insert("saved_at".to_string(), json!(unix_now()));
+    save_json_file(path, &obj)
+}
+
+/// Merge a rotated cookie into the session file (token/tab_id/email kept);
+/// `ProClient::me` surfaces the rotation the old header-less net surface
+/// could not see.
+pub fn save_session_cookie(cookie: &str, path: &Path) -> Result<(), String> {
+    let mut obj: Map<String, Value> = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    obj.insert("cookie".to_string(), json!(cookie));
+    obj.insert("saved_at".to_string(), json!(unix_now()));
+    save_json_file(path, &obj)
+}
+
+/// tmp + rename, same shape as TokenBundle::save.
+fn save_json_file(path: &Path, obj: &Map<String, Value>) -> Result<(), String> {
+    let tmp = format!("{}.tmp", path.display());
+    let body = serde_json::to_string_pretty(obj).map_err(|e| e.to_string())?;
+    fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 // --------------------------------------------------------------------------
@@ -248,10 +304,10 @@ impl TokenBundle {
         if let Some(e) = self.expires_at {
             return e;
         }
-        if let (Some(cap), Some(ei)) = (self.captured_at.as_deref(), self.expires_in) {
-            if let Some(epoch) = parse_iso_utc(cap) {
-                return epoch + ei - 60.0;
-            }
+        if let (Some(cap), Some(ei)) = (self.captured_at.as_deref(), self.expires_in)
+            && let Some(epoch) = parse_iso_utc(cap)
+        {
+            return epoch + ei - 60.0;
         }
         0.0
     }
@@ -348,7 +404,7 @@ impl StreamClient {
     pub fn ensure(path: &Path, throttle_s: f64) -> Result<Self, String> {
         let mut bundle = TokenBundle::load(path).ok_or_else(|| {
             format!(
-                "no token cache at {} — run beatport_engine.py --login USER PASS to enable lane 2",
+                "no token cache at {} — sign in from the topbar (or beatport_engine.py --login USER PASS) to enable lane 2",
                 path.display()
             )
         })?;
@@ -513,17 +569,10 @@ impl ProClient {
         }
     }
 
-    /// py ProClient.search -> GET /api/search, then _search_results.
-    /// Headers: the json Content-Type/Accept + X-Client-Tab-Id + UA, plus
-    /// the session triple-send (Authorization + X-Session-Token) and the
+    /// The session headers: json Content-Type/Accept + X-Client-Tab-Id +
+    /// UA, plus the triple-send (Authorization + X-Session-Token) and the
     /// harvested cookie when a session file exists.
-    pub fn search(&self, q: &str, per_page: u32) -> Result<Vec<Value>, String> {
-        self.throttle.wait();
-        let url = format!(
-            "{PRO_BASE}/api/search?q={}&type=tracks&page=1&per_page={}",
-            net::pct_encode(q),
-            per_page
-        );
+    fn headers(&self) -> Vec<(String, String)> {
         let mut hdrs: Vec<(String, String)> = vec![
             ("Content-Type".to_string(), "application/json".to_string()),
             ("Accept".to_string(), "application/json".to_string()),
@@ -537,6 +586,52 @@ impl ProClient {
         if let Some(c) = self.cookie.as_deref() {
             hdrs.push(("Cookie".to_string(), format!("{SESSION_COOKIE}={c}")));
         }
+        hdrs
+    }
+
+    /// pe me(): GET /api/account/me — the quota/plan source. Rides
+    /// `Http::request` so a rotated Set-Cookie is visible; returns the
+    /// parsed JSON plus the rotated cookie when the response set one.
+    pub fn me(&self) -> Result<(Value, Option<String>), String> {
+        self.throttle.wait();
+        let url = format!("{PRO_BASE}/api/account/me");
+        let hdrs = self.headers();
+        let refs: Vec<(&str, &str)> = hdrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let resp = self
+            .http
+            .request(&net::Req {
+                method: "GET",
+                url: &url,
+                body: None,
+                content_type: None,
+                headers: refs,
+                cookie: None,
+                no_follow: false,
+            })
+            .map_err(|e| e.to_string())?;
+        if resp.status >= 400 {
+            return Err(format!("HTTP {}: {}", resp.status, detail_from_body(&resp.body)));
+        }
+        let obj: Value = if resp.body.trim().is_empty() {
+            Value::Object(Map::new())
+        } else {
+            serde_json::from_str(&resp.body).map_err(|e| format!("bad JSON: {e}"))?
+        };
+        Ok((obj, resp.cookie_value(SESSION_COOKIE)))
+    }
+
+    /// py ProClient.search -> GET /api/search, then _search_results.
+    pub fn search(&self, q: &str, per_page: u32) -> Result<Vec<Value>, String> {
+        self.throttle.wait();
+        let url = format!(
+            "{PRO_BASE}/api/search?q={}&type=tracks&page=1&per_page={}",
+            net::pct_encode(q),
+            per_page
+        );
+        let hdrs = self.headers();
         let refs: Vec<(&str, &str)> = hdrs
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -569,22 +664,96 @@ fn pro_extract(obj: &Value) -> Vec<Value> {
     }
 }
 
-/// py _detail_from_body-ish: a JSON detail/message/error field when the
-/// body is JSON, else the body truncated to 200 chars.
-fn detail_from_body(body: &str) -> String {
+/// py _detail_from_body: a JSON detail/error/message/non_field_errors
+/// field when the body is JSON (a list field yields `str(v[0])` — untruncated;
+/// a dict with no known field falls back to `json.dumps(obj)[:200]`), else
+/// the body `[:200]` (untrimmed). Key order is the engine's with
+/// `error_description` kept as a superset (the OAuth exchange reports it).
+/// The JSON dumps ride `py_dumps` for py's exact separators/escaping; a
+/// str element inside a list renders py's `str()` (no quotes) while a
+/// non-str element renders its JSON (py would use its repr — same text for
+/// numbers, quotes differ for nested dicts, cosmetic).
+pub fn detail_from_body(body: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
-        for k in ["detail", "error_description", "message", "error"] {
-            if let Some(s) = v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                return s.to_string();
+        if let Some(obj) = v.as_object() {
+            for k in ["detail", "error", "error_description", "message", "non_field_errors"] {
+                if let Some(val) = obj.get(k) {
+                    match val {
+                        Value::String(s) if !s.is_empty() => return s.clone(),
+                        Value::Array(a) if !a.is_empty() => {
+                            return match &a[0] {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return trunc200(&py_dumps(&v));
+        }
+        return trunc200(&py_dumps(&v));
+    }
+    trunc200(body)
+}
+
+/// py's `json.dumps` default: `", "`/`": "` separators, ensure_ascii
+/// (`\uXXXX` escapes incl. surrogate pairs for non-BMP).
+fn py_dumps(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => py_json_string(s),
+        Value::Array(a) => {
+            let inner: Vec<String> = a.iter().map(py_dumps).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        Value::Object(m) => {
+            let inner: Vec<String> = m
+                .iter()
+                .map(|(k, v)| format!("{}: {}", py_json_string(k), py_dumps(v)))
+                .collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+    }
+}
+
+fn py_json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        let n = c as u32;
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            _ if n < 0x20 => out.push_str(&format!("\\u{n:04x}")),
+            c if n < 0x7f => out.push(c),
+            _ if n <= 0xFFFF => out.push_str(&format!("\\u{n:04x}")),
+            _ => {
+                let p = n - 0x10000;
+                out.push_str(&format!(
+                    "\\u{:04x}\\u{:04x}",
+                    0xD800 + (p >> 10),
+                    0xDC00 + (p & 0x3FF)
+                ));
             }
         }
     }
-    let t = body.trim();
-    if t.chars().count() > 200 {
-        let s: String = t.chars().take(200).collect();
-        format!("{s}…")
+    out.push('"');
+    out
+}
+
+fn trunc200(s: &str) -> String {
+    if s.chars().count() > 200 {
+        s.chars().take(200).collect()
     } else {
-        t.to_string()
+        s.to_string()
     }
 }
 
@@ -607,7 +776,7 @@ pub fn resolve_lanes(cfg: &Config) -> LaneClients {
     let mut notes = Vec::new();
     let (tok, cookie) = load_session(&session_file());
     let pro = ProClient::new(tok, cookie);
-    let tp = token_file();
+    let tp = token_path();
     let stream = if tp.exists() {
         match StreamClient::ensure(&tp, cfg.bp_throttle_s) {
             Ok(c) => Some(c),
@@ -620,7 +789,7 @@ pub fn resolve_lanes(cfg: &Config) -> LaneClients {
         notes.push((
             "stream",
             format!(
-                "no token cache at {} — run beatport_engine.py --login USER PASS to enable lane 2",
+                "no token cache at {} — sign in from the topbar (or beatport_engine.py --login USER PASS) to enable lane 2",
                 tp.display()
             ),
         ));
@@ -648,6 +817,148 @@ pub fn lane_plain(lane: &str) -> &str {
 }
 
 // --------------------------------------------------------------------------
+// lane pinning + status (pyw's topbar ghost line)
+// --------------------------------------------------------------------------
+
+/// pyw `_lane_effective`: the pin wins; auto resolves to stream when a
+/// token bundle exists (either file), else pro.
+pub fn lane_effective(lane: &str) -> &'static str {
+    match lane {
+        "my_streaming" => "stream",
+        "pro_demo" => "pro",
+        _ => {
+            if stream_token_present() {
+                "stream"
+            } else {
+                "pro"
+            }
+        }
+    }
+}
+
+/// pyw `_lane_status`: the ghost line left of the sign-in pill. The PRO
+/// text is the static demo-limit copy pyw shipped (the quota pill meters
+/// the live numbers).
+pub fn lane_status(lane: &str) -> String {
+    match lane_effective(lane) {
+        "stream" => "lane: My Streaming".to_string(),
+        _ => "lane: PRO demo (10 FLACs + 50 AAC per 24 h)".to_string(),
+    }
+}
+
+// --------------------------------------------------------------------------
+// pro quota (pe.quota_view)
+// --------------------------------------------------------------------------
+
+/// pe.quota_view flattened: the /api/account/me fields the quota pill and
+/// lane metering read. `Option` mirrors py's None (key absent or null);
+/// `authenticated`/`used_today`/`flac_used_today` collapse None to the
+/// pyw rendering defaults (false/0).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProQuota {
+    pub authenticated: bool,
+    pub plan: String,
+    pub email: String,
+    pub used_today: i64,
+    pub remaining_today: Option<i64>,
+    pub daily_limit: Option<i64>,
+    pub flac_used_today: i64,
+    pub flac_remaining_today: Option<i64>,
+    pub flac_daily_limit: Option<i64>,
+    pub bonus_daily: Option<i64>,
+    pub bonus_hq: Option<i64>,
+    pub bonus_ultra: Option<i64>,
+    pub last_download_at: Option<String>,
+    pub max_quality: Option<String>,
+}
+
+/// pe._plan_from_me: account plan_tier / plan / subscription.tier,
+/// lower-cased; "demo" when none is a non-empty string.
+fn plan_from_me(me: &Value) -> String {
+    let acct = me.get("account").and_then(Value::as_object);
+    let sub = acct
+        .and_then(|a| a.get("subscription"))
+        .and_then(Value::as_object);
+    for v in [
+        acct.and_then(|a| a.get("plan_tier")),
+        acct.and_then(|a| a.get("plan")),
+        sub.and_then(|s| s.get("tier")),
+    ] {
+        if let Some(s) = v.and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return s.to_lowercase();
+        }
+    }
+    "demo".to_string()
+}
+
+/// pe._pick: for each key in order, the first non-null across (account,
+/// subscription).
+fn pick2<'a>(
+    acct: Option<&'a Map<String, Value>>,
+    sub: Option<&'a Map<String, Value>>,
+    keys: &[&str],
+) -> Option<&'a Value> {
+    for k in keys {
+        for m in [acct, sub] {
+            if let Some(v) = m.and_then(|m| m.get(*k)).filter(|v| !v.is_null()) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn pick_i64(
+    acct: Option<&Map<String, Value>>,
+    sub: Option<&Map<String, Value>>,
+    keys: &[&str],
+) -> Option<i64> {
+    pick2(acct, sub, keys).and_then(Value::as_i64)
+}
+
+fn pick_str(
+    acct: Option<&Map<String, Value>>,
+    sub: Option<&Map<String, Value>>,
+    keys: &[&str],
+) -> Option<String> {
+    pick2(acct, sub, keys)
+        .and_then(Value::as_str)
+        .map(String::from)
+}
+
+/// pe.quota_view: the flatten the topbar quota pill renders.
+pub fn quota_view(me: &Value) -> ProQuota {
+    let acct = me.get("account").and_then(Value::as_object);
+    let sub = acct
+        .and_then(|a| a.get("subscription"))
+        .and_then(Value::as_object);
+    ProQuota {
+        authenticated: me
+            .get("authenticated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        plan: plan_from_me(me),
+        email: acct
+            .and_then(|a| a.get("email"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        used_today: pick_i64(acct, sub, &["downloads_today", "used_today"]).unwrap_or(0),
+        remaining_today: pick_i64(acct, sub, &["remaining_today"]),
+        daily_limit: pick_i64(acct, sub, &["daily_limit"]),
+        flac_used_today: pick_i64(acct, sub, &["flac_downloads_today", "free_flac_used_today"])
+            .unwrap_or(0),
+        flac_remaining_today: pick_i64(acct, sub, &["free_flac_remaining_today"]),
+        flac_daily_limit: pick_i64(acct, sub, &["free_flac_daily_limit"]),
+        bonus_daily: pick_i64(acct, sub, &["bonus_daily_downloads"]),
+        bonus_hq: pick_i64(acct, sub, &["bonus_hq_downloads"]),
+        bonus_ultra: pick_i64(acct, sub, &["bonus_ultra_downloads"]),
+        last_download_at: pick_str(acct, sub, &["last_download_at"]),
+        max_quality: pick_str(acct, sub, &["max_quality"]),
+    }
+}
+
+// --------------------------------------------------------------------------
 // row builders
 // --------------------------------------------------------------------------
 
@@ -657,7 +968,7 @@ fn truthy(v: Option<&Value>) -> bool {
         None | Some(Value::Null) => false,
         Some(Value::String(s)) => !s.is_empty(),
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map_or(true, |x| x != 0.0),
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|x| x != 0.0),
         Some(Value::Array(a)) => !a.is_empty(),
         Some(Value::Object(o)) => !o.is_empty(),
     }
@@ -720,10 +1031,8 @@ pub fn lane2_row(r: &Value) -> Row {
     let rel_raw = gv(r, "release");
     let rel = rel_raw.filter(|v| v.is_object()).cloned().unwrap_or(Value::Null);
     let mut album = vstr(gv(&rel, "name"));
-    if album.is_empty() {
-        if let Some(Value::String(s)) = rel_raw {
-            album = s.clone();
-        }
+    if album.is_empty() && let Some(Value::String(s)) = rel_raw {
+        album = s.clone();
     }
     let names = artist_names(r);
     let artist = {
@@ -835,7 +1144,6 @@ pub fn lane2_row(r: &Value) -> Row {
         },
         lane: "stream".to_string(),
         channel: artist, // yt_match_candidate reads channel/uploader
-        ..Default::default()
     }
 }
 
@@ -894,7 +1202,6 @@ pub fn track_from_result(r: &Value) -> Row {
         source: vstr(pick(&[gv(r, "source"), gv(r, "audio_source")])),
         lane: "pro".to_string(),
         channel: aname,
-        ..Default::default()
     }
 }
 
@@ -935,10 +1242,8 @@ pub fn dedupe(rows: &[Row]) -> Vec<Row> {
     let mut seen: HashSet<String> = HashSet::new();
     for r in rows {
         let rid = r.id.as_deref().filter(|s| !s.is_empty());
-        if let Some(id) = rid {
-            if !seen.insert(id.to_string()) {
-                continue;
-            }
+        if let Some(id) = rid && !seen.insert(id.to_string()) {
+            continue;
         }
         out.push(r.clone());
     }
@@ -990,16 +1295,13 @@ pub fn needs_retry(entry: &ScEntry, rows: &[Row], sc_dur: Option<f64>) -> (bool,
     if !title_recall(entry, rows) {
         return (true, None);
     }
-    if let Some(sd) = sc_dur {
-        if !rows.is_empty() {
-            let near = rows.iter().any(|r| {
-                r.duration
-                    .map_or(false, |d| (d - sd).abs() <= DUR_OK)
-            });
-            // pyw 515 returns the bare bool; the reason rides only with a
-            // retry (a near answer cites nothing).
-            return if near { (false, None) } else { (true, Some(DUR_NEAR)) };
-        }
+    if let Some(sd) = sc_dur && !rows.is_empty() {
+        let near = rows.iter().any(|r| {
+            r.duration.is_some_and(|d| (d - sd).abs() <= DUR_OK)
+        });
+        // pyw 515 returns the bare bool; the reason rides only with a
+        // retry (a near answer cites nothing).
+        return if near { (false, None) } else { (true, Some(DUR_NEAR)) };
     }
     (false, None)
 }
@@ -1138,8 +1440,8 @@ pub fn search_candidates(
             pool = Some((name, lane_rows.clone()));
         }
     }
-    if used.is_none() {
-        if let Some((pname, prows)) = pool {
+    if let Some((pname, prows)) = pool {
+        if used.is_none() {
             if let Some(l) = log.as_mut() {
                 l(&format!(
                     "bp_match: no search recalled the title — keeping {} best-effort results ({}) for the gate to judge",
@@ -1571,5 +1873,174 @@ mod tests {
         assert_eq!(res.query, "");
         assert_eq!(res.lane, None);
         assert_eq!(res.n_candidates, 0);
+    }
+
+    // -- detail_from_body (engine parity) -------------------------------------
+
+    #[test]
+    fn detail_from_body_known_keys() {
+        assert_eq!(detail_from_body(r#"{"detail": "bad creds"}"#), "bad creds");
+        assert_eq!(
+            detail_from_body(r#"{"error": "invalid_client", "error_description": "no"}"#),
+            "invalid_client"
+        );
+        assert_eq!(
+            detail_from_body(r#"{"error_description": "oauth desc"}"#),
+            "oauth desc"
+        );
+        // empty string field is skipped (py's truthiness)
+        assert_eq!(
+            detail_from_body(r#"{"detail": "", "message": "msg wins"}"#),
+            "msg wins"
+        );
+    }
+
+    #[test]
+    fn detail_from_body_list_and_fallbacks() {
+        assert_eq!(
+            detail_from_body(r#"{"non_field_errors": ["first", "second"]}"#),
+            "first"
+        );
+        // non-string element -> its JSON (str(1) == "1")
+        assert_eq!(detail_from_body(r#"{"detail": [1, 2]}"#), "1");
+        // dict with no known field -> py json.dumps[:200] (spaced separators)
+        assert_eq!(
+            detail_from_body(r#"{"foo": {"bar": 1}}"#),
+            r#"{"foo": {"bar": 1}}"#
+        );
+        // ensure_ascii: non-ASCII escapes like py's json.dumps
+        assert_eq!(
+            detail_from_body(r#"{"foo": "ü"}"#),
+            r#"{"foo": "\u00fc"}"#
+        );
+        // non-BMP -> surrogate pair
+        assert_eq!(
+            detail_from_body(r#"{"foo": "\ud83d\ude00"}"#),
+            r#"{"foo": "\ud83d\ude00"}"#
+        );
+        // non-dict JSON -> str(obj)[:200]
+        assert_eq!(detail_from_body("[1, 2]"), "[1, 2]");
+        // non-JSON -> body[:200], untrimmed
+        assert_eq!(detail_from_body("  plain text  "), "  plain text  ");
+        let long = "x".repeat(250);
+        let d = detail_from_body(&long);
+        assert_eq!(d.chars().count(), 200); // bare [:200], no ellipsis
+    }
+
+    // -- lanes + quota ---------------------------------------------------------
+
+    #[test]
+    fn lane_pins_and_status() {
+        assert_eq!(lane_effective("my_streaming"), "stream");
+        assert_eq!(lane_effective("pro_demo"), "pro");
+        assert_eq!(lane_status("my_streaming"), "lane: My Streaming");
+        // auto follows the token files on this machine
+        let expect = if stream_token_present() {
+            "lane: My Streaming"
+        } else {
+            "lane: PRO demo (10 FLACs + 50 AAC per 24 h)"
+        };
+        assert_eq!(lane_status("auto"), expect);
+        assert_eq!(
+            lane_effective("bogus"),
+            if stream_token_present() { "stream" } else { "pro" }
+        );
+    }
+
+    #[test]
+    fn plan_from_me_chain() {
+        assert_eq!(
+            plan_from_me(&json!({"account": {"plan_tier": "Studio"}})),
+            "studio"
+        );
+        assert_eq!(plan_from_me(&json!({"account": {"plan": "Pro"}})), "pro");
+        assert_eq!(
+            plan_from_me(&json!({"account": {"subscription": {"tier": "Label"}}})),
+            "label"
+        );
+        assert_eq!(plan_from_me(&json!({"account": {}})), "demo");
+        assert_eq!(plan_from_me(&json!({})), "demo");
+    }
+
+    #[test]
+    fn quota_view_flattens() {
+        let me = json!({
+            "authenticated": true,
+            "account": {
+                "email": "a@b.c",
+                "plan_tier": "Demo",
+                "downloads_today": 3,
+                "daily_limit": 10,
+                "free_flac_used_today": 1,
+                "free_flac_remaining_today": 9,
+                "free_flac_daily_limit": 10,
+                "last_download_at": "2027-01-01T00:00:00",
+                "max_quality": "flac",
+            },
+            "subscription": {"tier": "Demo"}
+        });
+        let q = quota_view(&me);
+        assert!(q.authenticated);
+        assert_eq!(q.plan, "demo");
+        assert_eq!(q.email, "a@b.c");
+        assert_eq!(q.used_today, 3);
+        assert_eq!(q.daily_limit, Some(10));
+        assert_eq!(q.flac_used_today, 1);
+        assert_eq!(q.flac_remaining_today, Some(9));
+        assert_eq!(q.flac_daily_limit, Some(10));
+        assert_eq!(q.last_download_at.as_deref(), Some("2027-01-01T00:00:00"));
+        assert_eq!(q.max_quality.as_deref(), Some("flac"));
+        // missing counters collapse to the pyw rendering defaults
+        let q2 = quota_view(&json!({"authenticated": false}));
+        assert_eq!(q2.used_today, 0);
+        assert_eq!(q2.flac_used_today, 0);
+        assert_eq!(q2.email, "");
+        assert_eq!(q2.plan, "demo");
+    }
+
+    #[test]
+    fn pick_account_wins_over_subscription() {
+        let acct = json!({"downloads_today": 3}).as_object().unwrap().clone();
+        let sub = json!({"downloads_today": 99}).as_object().unwrap().clone();
+        assert_eq!(
+            pick_i64(Some(&acct), Some(&sub), &["downloads_today", "used_today"]),
+            Some(3)
+        );
+        // account key absent -> subscription answers
+        let acct2 = json!({"other": 1}).as_object().unwrap().clone();
+        assert_eq!(
+            pick_i64(Some(&acct2), Some(&sub), &["downloads_today"]),
+            Some(99)
+        );
+        // null in account -> skipped
+        let acct3 = json!({"downloads_today": null}).as_object().unwrap().clone();
+        assert_eq!(
+            pick_i64(Some(&acct3), Some(&sub), &["downloads_today"]),
+            Some(99)
+        );
+    }
+
+    // -- session file writes ---------------------------------------------------
+
+    #[test]
+    fn save_session_and_cookie_roundtrip() {
+        let dir = tmp_dir("session");
+        let path = dir.join("beatport-pro-session.json");
+        save_session("tok123", Some("ck=1"), &path).unwrap();
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["token"], json!("tok123"));
+        assert_eq!(raw["cookie"], json!("ck=1"));
+        // merge keeps token/tab_id, replaces cookie
+        fs::write(
+            &path,
+            r#"{"token": "tok123", "tab_id": "ab", "cookie": "old"}"#,
+        )
+        .unwrap();
+        save_session_cookie("new", &path).unwrap();
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["token"], json!("tok123"));
+        assert_eq!(raw["tab_id"], json!("ab"));
+        assert_eq!(raw["cookie"], json!("new"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
