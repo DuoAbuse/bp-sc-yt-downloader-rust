@@ -11,9 +11,14 @@ use egui::{
 };
 
 use crate::config::Config;
+use crate::links;
+use crate::matcher::{self, Batch};
 use crate::mock;
 use crate::model::{MatchTier, PlanRow, Platform};
 use crate::plan::Plan;
+use crate::routing::Routed;
+use crate::tools;
+use std::sync::{mpsc, Arc, Mutex};
 
 const RAIL_W: f32 = 268.0;
 const TOPBAR_H: f32 = 42.0;
@@ -279,6 +284,14 @@ pub struct App {
     rb_folder: String,
     // state
     url: String,
+    /// A worker is resolving the pasted links; the rx arrives with the
+    /// Batch (plan + routed rows + events).
+    busy: bool,
+    rx: Option<mpsc::Receiver<Batch>>,
+    /// Startup tool-check log lines (a queue, drained by update()).
+    startup_log: Arc<Mutex<Vec<(String, String)>>>,
+    /// The routed rows behind the current plan (empty for the mock).
+    routed: Vec<Routed>,
 }
 
 const FORMATS: [&str; 6] = ["flac", "mp3", "m4a", "opus", "keep", "mp4"];
@@ -313,6 +326,23 @@ impl App {
             cfg.clean_fold,
         ];
         let app = Self {
+            startup_log: {
+                // pyw _startup_updates (L13818) + grill q5/q13 install-if-
+                // missing: one best-effort startup pass - ensure both tools
+                // exist, version-check both, warn about Node. It logs a
+                // stream of lines rather than one Batch, so the thread
+                // pushes into a shared queue that update() drains.
+                let startup_log = Arc::new(Mutex::new(Vec::new()));
+                let sl = Arc::clone(&startup_log);
+                std::thread::spawn(move || {
+                    tools::startup_tool_check(&mut |msg| {
+                        if let Ok(mut q) = sl.lock() {
+                            q.push(("info".to_string(), msg.to_string()));
+                        }
+                    });
+                });
+                startup_log
+            },
             light: cfg.theme == "light",
             save_to: cfg.save_to.clone(),
             folder: cfg.subfolder_per_playlist,
@@ -342,10 +372,15 @@ impl App {
             url: String::new(),
             plan: Plan {
                 rows: mock::rows(),
+                doc: None,
+                conf: vec![true; 8],
             },
             sel: 0,
             accepted: false,
             log: mock::log(),
+            busy: false,
+            rx: None,
+            routed: Vec::new(),
             cfg,
         };
         app
@@ -441,6 +476,41 @@ impl eframe::App for App {
         };
         let style = apply_style(base, &pal);
         ctx.set_style(style);
+
+        // ----------------------------------------- startup tool-check log
+        let startup_lines: Vec<(String, String)> = {
+            let mut q = self.startup_log.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *q)
+        };
+        for (tag, msg) in &startup_lines {
+            self.log(tag, msg);
+        }
+
+        // ------------------------------------------- matcher worker poll
+        if let Some(rx) = self.rx.as_ref() {
+            match rx.try_recv() {
+                Ok(b) => {
+                    self.rx = None;
+                    self.busy = false;
+                    for (tag, msg) in &b.events {
+                        self.log(tag, msg);
+                    }
+                    self.routed = b.routed;
+                    self.plan = b.plan;
+                    self.sel = 0;
+                    self.accepted = false;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    // keep the UI hot while the worker resolves
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.rx = None;
+                    self.busy = false;
+                    self.log("warn", "[plan] worker died without a plan");
+                }
+            }
+        }
 
         // ---------------------------------------------------- log strip
         TopBottomPanel::bottom("log")
@@ -1004,11 +1074,13 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
                     MatchTier::Exact => "EXACT",
                     MatchTier::Strong => "STRONG",
                     MatchTier::Weak => "WEAK",
+                    MatchTier::None => "NONE",
                 };
                 let tier_col = match row.tier {
                     MatchTier::Exact => pal.green,
                     MatchTier::Strong => pal.blue,
                     MatchTier::Weak => pal.weak,
+                    MatchTier::None => pal.text2,
                 };
                 cy += paint_t(ui, vx, cy, RichText::new(tier_txt).size(12.0).color(tier_col).strong().monospace(), vd_w - pad * 2.0).max(16.0) + 6.0;
                 let g = RichText::new(&row.why).size(10.5).color(pal.text2).monospace();
@@ -1111,18 +1183,48 @@ impl App {
                     .font(FontId::new(10.5, FontFamily::Name("__jbmono".into()))),
             );
             ui.add_space(5.0);
-            let btn = egui::Button::new(
-                RichText::new("Add links").size(12.0).color(Color32::WHITE).monospace(),
-            )
+            let btn = egui::Button::new(RichText::new(if self.busy {
+                "resolving\u{2026}"
+            } else {
+                "Add links"
+            })
+            .size(12.0)
+            .color(Color32::WHITE)
+            .monospace())
             .fill(pal.accent)
             .min_size(Vec2::new(ui.available_width(), 28.0));
-            if ui.add(btn).clicked() {
-                let what = if self.url.trim().is_empty() {
-                    "\u{2014} empty".to_string()
+            if ui.add(btn).clicked() && !self.busy {
+                let parsed = links::parse_urls(&self.url);
+                if parsed.is_empty() {
+                    self.log(
+                        "info",
+                        "[url] nothing recognised - paste bp / sc / yt links",
+                    );
                 } else {
-                    self.url.trim().to_string()
-                };
-                self.log("info", &format!("[url] {what} queued (parser pending)"));
+                    // rail mirrors into cfg - the policy reads cfg
+                    self.cfg.save_to = self.save_to.clone();
+                    self.cfg.subfolder_per_playlist = self.folder;
+                    self.cfg.weak_edit_to_sc = self.weak_edit_sc;
+                    self.cfg.auto_confirm_weak = self.auto_weak;
+                    self.cfg.beatport_only = self.beatport_only;
+                    self.cfg.overflow = OVERFLOWS[self.overflow].to_string();
+                    self.cfg.duration_tol_s = self.dur_tol;
+                    self.cfg.bp_throttle_s = self.bp_throttle;
+                    let (tx, rx) = mpsc::channel();
+                    self.rx = Some(rx);
+                    self.busy = true;
+                    self.log(
+                        "info",
+                        &format!(
+                            "[plan] {} link{} queued - resolving",
+                            parsed.len(),
+                            if parsed.len() == 1 { "" } else { "s" }
+                        ),
+                    );
+                    let cfg = self.cfg.clone();
+                    std::thread::spawn(move || matcher::run_batch(&cfg, parsed, tx));
+                    ui.ctx().request_repaint();
+                }
             }
         });
 

@@ -1,0 +1,1268 @@
+{
+ "words_meta": {
+  "count": 5000,
+  "first": "the"
+ },
+ "norm_title": [
+  [
+   "Tiësto",
+   "tiesto"
+  ],
+  [
+   "KØTZ",
+   "kotz"
+  ],
+  [
+   "L4ZARUS",
+   "lazarus"
+  ],
+  [
+   "GO$PEL",
+   "gospel"
+  ],
+  [
+   "BØĘRY",
+   "boery"
+  ],
+  [
+   "VERBRⱯUCHT",
+   "verbraucht"
+  ],
+  [
+   "Shlømo",
+   "shlomo"
+  ],
+  [
+   "café",
+   "cafe"
+  ],
+  [
+   "café au lait",
+   "cafe au lait"
+  ],
+  [
+   "STRAIGHT TO HELL",
+   "straight to hell"
+  ],
+  [
+   "T.N.T. - 4EVA (Extended Mix)",
+   "t n t    aeva  extended mix "
+  ],
+  [
+   "Härter Stilz",
+   "harter stilz"
+  ],
+  [
+   "The Chainsmokers - Paris (ft. Halsey)",
+   "the chainsmokers   paris  ft  halsey "
+  ],
+  [
+   "Song (Official Video) [HD]",
+   "song  official video   hd "
+  ],
+  [
+   "BØRNS",
+   "borns"
+  ]
+ ],
+ "identity_tokens": [
+  [
+   "Don't Rip My Kick B*tch (Extended)",
+   [
+    "bitch",
+    "don",
+    "kick",
+    "my",
+    "rip",
+    "t"
+   ]
+  ],
+  [
+   "Don't Rip My Kick B*tch (Original Mix)",
+   [
+    "bitch",
+    "don",
+    "kick",
+    "my",
+    "rip",
+    "t"
+   ]
+  ],
+  [
+   "The Colour Of The Harder Styles (LAZARUS Remix)",
+   [
+    "colour",
+    "harder",
+    "lazarus",
+    "of",
+    "remix",
+    "styles",
+    "the"
+   ]
+  ],
+  [
+   "HATRED",
+   [
+    "hatred"
+   ]
+  ],
+  [
+   "[FREE DL 06] Whatever",
+   [
+    "dl",
+    "free",
+    "o6",
+    "whatever"
+   ]
+  ],
+  [
+   "Prophecies (Anderex Remix)",
+   [
+    "anderex",
+    "prophecies",
+    "remix"
+   ]
+  ],
+  [
+   "VERBRⱯUCHT (Extended Mix)",
+   [
+    "verbraucht"
+   ]
+  ],
+  [
+   "Schranz B*tch (Extended Mix)",
+   [
+    "bitch",
+    "schranz"
+   ]
+  ],
+  [
+   "Rip My Kick B*tch [Official Video]",
+   [
+    "bitch",
+    "kick",
+    "my",
+    "rip"
+   ]
+  ],
+  [
+   "Prophecies (Anderex Remix) (Official Audio)",
+   [
+    "anderex",
+    "prophecies",
+    "remix"
+   ]
+  ],
+  [
+   "HARDER STYLES - HATRED (Edit)",
+   [
+    "harder",
+    "hatred",
+    "styles"
+   ]
+  ],
+  [
+   "F*CK THE CLOCK (Extended Mix)",
+   [
+    "clock",
+    "fuck",
+    "the"
+   ]
+  ],
+  [
+   "Tiësto - The Business (Official Music Video)",
+   [
+    "business",
+    "the",
+    "tiesto"
+   ]
+  ],
+  [
+   "L4ZARUS - Prophecies (FREE DL 06)",
+   [
+    "dl",
+    "free",
+    "lazarus",
+    "o6",
+    "prophecies"
+   ]
+  ]
+ ],
+ "same_song": [
+  [
+   "Prophecies (Anderex Remix)",
+   "Prophecies (Anderex Remix) (Official Audio)",
+   "",
+   true
+  ],
+  [
+   "Dance With The Devil",
+   "Dance With The Devil (Extended Mix)",
+   "",
+   true
+  ],
+  [
+   "Track (L4ZARUS Remix)",
+   "Track",
+   "",
+   false
+  ],
+  [
+   "Song (Vieze Asbak Remix)",
+   "Song (DJ Snake Remix)",
+   "",
+   false
+  ],
+  [
+   "Song (Vieze Asbak Remix)",
+   "Song (Vieze Asbak Remix) (Official Video)",
+   "",
+   true
+  ],
+  [
+   "TECHNO",
+   "Holy Priest & Vieze Asbak - TECHNO (Official Music Video)",
+   "Holy Priest & Vieze Asbak",
+   true
+  ],
+  [
+   "TECHNO",
+   "TECHNO - Live Set Mix",
+   "",
+   false
+  ],
+  [
+   "DROPS",
+   "L4ZARUS - DROPS (Official Video)",
+   "L4ZARUS",
+   true
+  ],
+  [
+   "HATRED (Extended Mix)",
+   "HATRED",
+   "",
+   true
+  ],
+  [
+   "Prophecies (Anderex Remix)",
+   "Prophecies (L4ZARUS Remix)",
+   "",
+   false
+  ],
+  [
+   "Defqon Anthem 2006",
+   "Defqon Anthem 2006 (Official Video)",
+   "",
+   true
+  ],
+  [
+   "Song (Extended Mix)",
+   "Song (Radio Edit)",
+   "",
+   true
+  ]
+ ],
+ "named_remix_groups": [
+  [
+   "Vieze Asbak (Vieze Asbak Remix)",
+   [
+    [
+     "asbak",
+     "vieze"
+    ]
+   ]
+  ],
+  [
+   "Track (L4ZARUS Remix)",
+   [
+    [
+     "lazarus"
+    ]
+   ]
+  ],
+  [
+   "Song (Extended Mix)",
+   []
+  ],
+  [
+   "[No War Records] Song (Defqon Anthem 2006)",
+   [
+    [
+     "2oo6",
+     "anthem",
+     "defqon"
+    ]
+   ]
+  ],
+  [
+   "Song (Live At Studio)",
+   []
+  ],
+  [
+   "Prophecies (Anderex Remix) [Hardstyle]",
+   [
+    [
+     "anderex"
+    ]
+   ]
+  ]
+ ],
+ "drop_edit_only_groups": [
+  [
+   "Song (Extended)",
+   "Song  "
+  ],
+  [
+   "Song (Extended Mix)",
+   "Song  "
+  ],
+  [
+   "Song (Radio Edit)",
+   "Song  "
+  ],
+  [
+   "Song (Original Mix)",
+   "Song  "
+  ],
+  [
+   "Song (L4ZARUS Remix)",
+   "Song (L4ZARUS Remix)"
+  ],
+  [
+   "Song (Live)",
+   "Song (Live)"
+  ],
+  [
+   "Song (Live At Studio)",
+   "Song (Live At Studio)"
+  ],
+  [
+   "[No War Records] Song (Extended Mix)",
+   "[No War Records] Song  "
+  ],
+  [
+   "Song (Vocal Mix)",
+   "Song  "
+  ],
+  [
+   "Song (Instrumental Version)",
+   "Song  "
+  ],
+  [
+   "Track (Club Mix)",
+   "Track  "
+  ],
+  [
+   "Track (Remix)",
+   "Track  "
+  ]
+ ],
+ "clean_yt_title": [
+  [
+   "Song (Official Video)",
+   "Song"
+  ],
+  [
+   "Song (Official Music Video)",
+   "Song"
+  ],
+  [
+   "Song [Official Audio]",
+   "Song"
+  ],
+  [
+   "Song (Official Audio Track)",
+   "Song"
+  ],
+  [
+   "Song (Official Visualizer)",
+   "Song"
+  ],
+  [
+   "Song (LYRICS VIDEO)",
+   "Song"
+  ],
+  [
+   "Song (Lyric Video)",
+   "Song"
+  ],
+  [
+   "Song (Official)",
+   "Song"
+  ],
+  [
+   "Song (HD)",
+   "Song"
+  ],
+  [
+   "Song (4K)",
+   "Song"
+  ],
+  [
+   "Song (Remastered)",
+   "Song"
+  ],
+  [
+   "Song (Remastered 2006)",
+   "Song"
+  ],
+  [
+   "Song (Official Video) (Lyric Video)",
+   "Song"
+  ],
+  [
+   "Song - Artist (Official Video)",
+   "Song - Artist"
+  ],
+  [
+   "Song (Official Video) Extra",
+   "Song (Official Video) Extra"
+  ],
+  [
+   "Song",
+   "Song"
+  ]
+ ],
+ "strip_premiere_label": [
+  [
+   "PREMIERE - Nancy - El Ritmo (Edit)",
+   "Nancy - El Ritmo (Edit)"
+  ],
+  [
+   "Premiere: Song",
+   "Song"
+  ],
+  [
+   "Premiere： Song",
+   "Song"
+  ],
+  [
+   "[PREMIERE] Song",
+   "Song"
+  ],
+  [
+   "PREMIERE I Song",
+   "Song"
+  ],
+  [
+   "Premiere Song - Artist",
+   "Song - Artist"
+  ],
+  [
+   "Premier Dance",
+   "Premier Dance"
+  ],
+  [
+   "Premiere Dance Floor",
+   "Premiere Dance Floor"
+  ],
+  [
+   "Song (Official Video)",
+   "Song (Official Video)"
+  ],
+  [
+   "PREMIERE - Song",
+   "Song"
+  ]
+ ],
+ "clean_freedl_legacy": [
+  [
+   "[FREE DL 06] Song",
+   "[06] Song"
+  ],
+  [
+   "(Limited Free Download) Song",
+   "Song"
+  ],
+  [
+   "＂FREE DOWNLOAD＂ Song",
+   "Song"
+  ],
+  [
+   "*CLICK BUY FOR FREE DOWNLOAD* Song",
+   "Song"
+  ],
+  [
+   "Premiere - Nancy - El Ritmo (Edit)",
+   "Nancy - El Ritmo (Edit)"
+  ],
+  [
+   "Premier Dance",
+   "Premier Dance"
+  ],
+  [
+   "Song # FREE DOWNLOAD",
+   "Song"
+  ],
+  [
+   "egosh＊t",
+   "egosh＊t"
+  ],
+  [
+   "C：ØDE",
+   "C：ØDE"
+  ],
+  [
+   "𝐄𝐃𝐓 Song",
+   "EDT Song"
+  ],
+  [
+   "FULLCLIP - Song",
+   "Song"
+  ],
+  [
+   "{FREE DOWNLOAD} Song",
+   "Song"
+  ],
+  [
+   "[FREE SCHRANZ DOWNLOAD] Song",
+   "Song"
+  ],
+  [
+   "Song I FREE DL",
+   "Song I"
+  ],
+  [
+   "Song -＞ [FreeDL]",
+   "Song"
+  ],
+  [
+   "Song -＞[FreeDL]",
+   "Song"
+  ],
+  [
+   "[FreeDL] Song",
+   "Song"
+  ],
+  [
+   "Song (FREE DL WAV)",
+   "Song (WAV)"
+  ],
+  [
+   "Song ~ free dl",
+   "Song"
+  ],
+  [
+   "Limited Edition Free Download Song",
+   "Song"
+  ]
+ ],
+ "uncensor": [
+  [
+   "B*tch",
+   "Bitch",
+   []
+  ],
+  [
+   "b*tch",
+   "bitch",
+   []
+  ],
+  [
+   "B*TCH",
+   "BITCH",
+   []
+  ],
+  [
+   "B*tches",
+   "Bitches",
+   []
+  ],
+  [
+   "F-K Style",
+   "FUCK Style",
+   []
+  ],
+  [
+   "f-k style",
+   "fuck style",
+   []
+  ],
+  [
+   "D*n't Rip My Kick B*tch",
+   "D*n't Rip My Kick Bitch",
+   [
+    {
+     "token": "D*n",
+     "candidates": [
+      "dan",
+      "don",
+      "den"
+     ],
+     "context": "D*n't Rip My Kick Bit…"
+    }
+   ]
+  ],
+  [
+   "Crash It!",
+   "Crash It!",
+   []
+  ],
+  [
+   "Come On!",
+   "Come On!",
+   []
+  ],
+  [
+   "D*rk",
+   "Dark",
+   []
+  ],
+  [
+   "L*ck",
+   "L*ck",
+   [
+    {
+     "token": "L*ck",
+     "candidates": [
+      "lack",
+      "lock",
+      "luck"
+     ],
+     "context": "L*ck"
+    }
+   ]
+  ],
+  [
+   "f*cked",
+   "fucked",
+   []
+  ],
+  [
+   "Bﾁatch",
+   "Bﾁatch",
+   []
+  ],
+  [
+   "Sh!t Room",
+   "Shit Room",
+   []
+  ],
+  [
+   "M*therf*cker",
+   "Motherfucker",
+   []
+  ],
+  [
+   "D!ck",
+   "Dick",
+   []
+  ],
+  [
+   "C*nt",
+   "C*nt",
+   []
+  ],
+  [
+   "f*gget",
+   "f*gget",
+   []
+  ],
+  [
+   "S*ck",
+   "Suck",
+   []
+  ],
+  [
+   "P!ss",
+   "Piss",
+   []
+  ],
+  [
+   "D*n",
+   "D*n",
+   [
+    {
+     "token": "D*n",
+     "candidates": [
+      "dan",
+      "don",
+      "den"
+     ],
+     "context": "D*n"
+    }
+   ]
+  ],
+  [
+   "F*ck",
+   "Fuck",
+   []
+  ],
+  [
+   "b*tc",
+   "b*tc",
+   []
+  ],
+  [
+   "Song B*tch (Extended Mix)",
+   "Song Bitch (Extended Mix)",
+   []
+  ],
+  [
+   "Rip My Kick B*tch",
+   "Rip My Kick Bitch",
+   []
+  ],
+  [
+   "FUCKING B*TCH",
+   "FUCKING BITCH",
+   []
+  ],
+  [
+   "Clean Title",
+   "Clean Title",
+   []
+  ]
+ ],
+ "artist_aliases": [
+  [
+   "L4ZARUS & Anderex",
+   [
+    [
+     "lazarus"
+    ],
+    [
+     "anderex"
+    ]
+   ]
+  ],
+  [
+   "Artist A, Artist B, Artist C",
+   [
+    [
+     "a",
+     "artist"
+    ],
+    [
+     "artist",
+     "b"
+    ],
+    [
+     "artist",
+     "c"
+    ]
+   ]
+  ],
+  [
+   "DJ Snake ft. Bipolar Sunshine",
+   [
+    [
+     "dj",
+     "snake"
+    ],
+    [
+     "bipolar",
+     "sunshine"
+    ]
+   ]
+  ],
+  [
+   "Tones And I",
+   [
+    [
+     "tones"
+    ],
+    [
+     "i"
+    ]
+   ]
+  ],
+  [
+   "Sub Project Presents: Noise",
+   [
+    [
+     "project",
+     "sub"
+    ],
+    [
+     "noise"
+    ]
+   ]
+  ],
+  [
+   "Holy Priest & Vieze Asbak",
+   [
+    [
+     "holy",
+     "priest"
+    ],
+    [
+     "asbak",
+     "vieze"
+    ]
+   ]
+  ],
+  [
+   "Kobe",
+   [
+    [
+     "kobe"
+    ]
+   ]
+  ]
+ ],
+ "credit_in": [
+  [
+   [
+    "l4zarus"
+   ],
+   [
+    [
+     "l4zarus"
+    ]
+   ],
+   [
+    "l4zarus"
+   ],
+   "full"
+  ],
+  [
+   [
+    "anderex"
+   ],
+   [
+    [
+     "anderex"
+    ]
+   ],
+   [
+    "extended",
+    "prophecies"
+   ],
+   ""
+  ],
+  [
+   [
+    "holy",
+    "priest",
+    "vieze",
+    "asbak"
+   ],
+   [
+    [
+     "holy",
+     "priest"
+    ],
+    [
+     "vieze",
+     "asbak"
+    ]
+   ],
+   [
+    "holy",
+    "priest"
+   ],
+   "full"
+  ],
+  [
+   [
+    "juju",
+    "music",
+    "vierundvierzig"
+   ],
+   [],
+   [
+    "juju",
+    "music"
+   ],
+   "partial"
+  ],
+  [
+   [
+    "juju"
+   ],
+   [],
+   [
+    "jujuvierundvierzig"
+   ],
+   "full"
+  ],
+  [
+   [
+    "juju",
+    "music",
+    "sc"
+   ],
+   [],
+   [
+    "jujuvierundvierzig",
+    "sc"
+   ],
+   "partial"
+  ],
+  [
+   [
+    "ab"
+   ],
+   [],
+   [
+    "abcd"
+   ],
+   ""
+  ],
+  [
+   [
+    "song"
+   ],
+   [],
+   [],
+   ""
+  ]
+ ],
+ "tokens_in": [
+  [
+   [
+    "juju"
+   ],
+   [
+    "jujuvierundvierzig"
+   ],
+   true
+  ],
+  [
+   [
+    "juju",
+    "music"
+   ],
+   [
+    "juju",
+    "music",
+    "sc"
+   ],
+   true
+  ],
+  [
+   [
+    "ab"
+   ],
+   [
+    "abcd"
+   ],
+   false
+  ],
+  [
+   [
+    "juju"
+   ],
+   [
+    "jujuvierundvierzig",
+    "x"
+   ],
+   true
+  ],
+  [
+   [],
+   [
+    "x"
+   ],
+   false
+  ]
+ ],
+ "missing_version_qualifier": [
+  [
+   "Song (Extended Mix)",
+   "Song (Remix)",
+   "extended"
+  ],
+  [
+   "Song (Extended Remix)",
+   "Song (Remix)",
+   "extended"
+  ],
+  [
+   "Song (Radio Edit)",
+   "Song (Radio Edit)",
+   ""
+  ],
+  [
+   "Song (Club Mix)",
+   "Song",
+   "club"
+  ],
+  [
+   "Song",
+   "Song (Extended)",
+   ""
+  ],
+  [
+   "SINNER (Extended Remix)",
+   "SINNER (Remix)",
+   "extended"
+  ]
+ ],
+ "is_own_channel": [
+  [
+   "N4C",
+   "N4C SoundCloud",
+   "",
+   true
+  ],
+  [
+   "Anderex",
+   "Gearbox Digital",
+   "Anderex",
+   true
+  ],
+  [
+   "Anderex - Topic",
+   "Gearbox Digital",
+   "Anderex",
+   true
+  ],
+  [
+   "Gearbox Digital",
+   "Gearbox Digital",
+   "",
+   true
+  ],
+  [
+   "Hard Techno Records",
+   "Anderex",
+   "Anderex",
+   false
+  ],
+  [
+   "Topic",
+   "Anderex",
+   "Anderex",
+   false
+  ],
+  [
+   "",
+   "Anderex",
+   "Anderex",
+   false
+  ]
+ ],
+ "author_tokens": [
+  [
+   "N4C",
+   [
+    "nac"
+   ]
+  ],
+  [
+   "TNT, Darren Styles and Technoboy",
+   [
+    "tnt",
+    "darren",
+    "styles",
+    "technoboy"
+   ]
+  ],
+  [
+   "Holy Priest & Vieze Asbak",
+   [
+    "holy",
+    "priest",
+    "vieze",
+    "asbak"
+   ]
+  ],
+  [
+   "X - Y",
+   [
+    "y"
+   ]
+  ]
+ ],
+ "yt_match_candidate": [
+  {
+   "sc_title": "Like This (Extended Mix)",
+   "author": "N4C",
+   "artist": "N4C",
+   "sc_dur": 180.0,
+   "candidates": [
+    {
+     "title": "N4C - Like This (Official Video)",
+     "channel": "N4C",
+     "duration": 181.0
+    },
+    {
+     "title": "N4C - Like This",
+     "channel": "N4C - Topic",
+     "duration": 180.0
+    }
+   ],
+   "best_index": 0,
+   "best_score": 1.0,
+   "ranked": [
+    [
+     1.0,
+     "N4C - Like This (Official Video)",
+     "N4C"
+    ],
+    [
+     0.8666666666666667,
+     "N4C - Like This",
+     "N4C - Topic"
+    ]
+   ]
+  },
+  {
+   "sc_title": "Prophecies (Anderex Remix)",
+   "author": "Anderex",
+   "artist": "Anderex",
+   "sc_dur": 200.0,
+   "candidates": [
+    {
+     "title": "Prophecies (Anderex Remix) (Official Video)",
+     "channel": "Anderex",
+     "duration": 200.0
+    },
+    {
+     "title": "Prophecies (Hard Tech Records Remix)",
+     "channel": "Some Random Channel",
+     "duration": 200.0
+    }
+   ],
+   "best_index": 0,
+   "best_score": 1.0,
+   "ranked": [
+    [
+     1.0,
+     "Prophecies (Anderex Remix) (Official Video)",
+     "Anderex"
+    ],
+    [
+     0.31,
+     "Prophecies (Hard Tech Records Remix)",
+     "Some Random Channel"
+    ]
+   ]
+  },
+  {
+   "sc_title": "Song (Extended Mix)",
+   "author": "Anderex",
+   "artist": "Anderex",
+   "sc_dur": 200.0,
+   "candidates": [
+    {
+     "title": "Song (Extended Mix) [Live]",
+     "channel": "Randoms",
+     "duration": 100.0
+    },
+    {
+     "title": "Song (Extended Mix)",
+     "channel": "Anderex",
+     "duration": 100.0
+    }
+   ],
+   "best_index": 1,
+   "best_score": 1.0,
+   "ranked": [
+    [
+     1.0,
+     "Song (Extended Mix)",
+     "Anderex"
+    ]
+   ]
+  },
+  {
+   "sc_title": "Song",
+   "author": "Anderex",
+   "artist": "Anderex",
+   "sc_dur": null,
+   "candidates": [
+    {
+     "title": "Song (Radio Edit)",
+     "channel": "Anderex",
+     "duration": 150.0
+    },
+    {
+     "title": "Song (Extended Mix)",
+     "channel": "Anderex",
+     "duration": 200.0
+    },
+    {
+     "title": "Song",
+     "channel": "Anderex",
+     "duration": 180.0
+    }
+   ],
+   "best_index": 1,
+   "best_score": 1.0,
+   "ranked": [
+    [
+     1.0,
+     "Song (Extended Mix)",
+     "Anderex"
+    ],
+    [
+     1.0,
+     "Song",
+     "Anderex"
+    ],
+    [
+     1.0,
+     "Song (Radio Edit)",
+     "Anderex"
+    ]
+   ]
+  },
+  {
+   "sc_title": "Song (Extended Mix)",
+   "author": "Juju",
+   "artist": "Juju Music SC",
+   "sc_dur": 100.0,
+   "candidates": [
+    {
+     "title": "Song (Juju Music SC Remix)",
+     "channel": "RandomChannel",
+     "duration": 100.0
+    },
+    {
+     "title": "Song (Remix)",
+     "channel": "RandomChannel 2",
+     "duration": 100.0
+    }
+   ],
+   "best_index": 1,
+   "best_score": 0.8500000000000001,
+   "ranked": [
+    [
+     0.8500000000000001,
+     "Song (Remix)",
+     "RandomChannel 2"
+    ],
+    [
+     0.8000000000000002,
+     "Song (Juju Music SC Remix)",
+     "RandomChannel"
+    ]
+   ]
+  },
+  {
+   "sc_title": "Song",
+   "author": "",
+   "artist": "",
+   "sc_dur": 180.0,
+   "candidates": [
+    {
+     "title": "Song (Official Video)",
+     "channel": "Random",
+     "duration": 182.0
+    },
+    {
+     "title": "Song (Radio Edit) Other",
+     "channel": "Random 2",
+     "duration": 181.0
+    }
+   ],
+   "best_index": 0,
+   "best_score": 0.8500000000000001,
+   "ranked": [
+    [
+     0.8500000000000001,
+     "Song (Official Video)",
+     "Random"
+    ],
+    [
+     0.43500000000000005,
+     "Song (Radio Edit) Other",
+     "Random 2"
+    ]
+   ]
+  }
+ ]
+}

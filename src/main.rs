@@ -1,9 +1,18 @@
+mod bp_client;
+mod clean;
 mod config;
+mod gate;
+mod identity;
 mod library;
+mod links;
+mod matcher;
 mod mock;
 mod model;
+mod net;
 mod plan;
 mod routing;
+mod sc_client;
+mod tools;
 mod ui;
 
 use config::Config;

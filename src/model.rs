@@ -10,6 +10,14 @@ pub enum Platform {
     YouTube,
 }
 
+/// A platform without a platform: the row's field default before routing
+/// stamps one (PlanRow::default); never rendered.
+impl Default for Platform {
+    fn default() -> Self {
+        Platform::Beatport
+    }
+}
+
 impl Platform {
     pub fn code(self) -> &'static str {
         match self {
@@ -29,18 +37,90 @@ impl Platform {
     }
 }
 
-/// Match tier from the SC/BP candidate comparison (pyw `scyt_match`).
+/// Match tier from the SC/BP candidate comparison (pyw `bp_match._tier_of`).
+/// `None` is a real verdict: no candidates, the credit absent from every
+/// row, or nothing above EXACT/STRONG/WEAK holds — the router sends the
+/// entry down its own platform lane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum MatchTier {
     Exact,
     Strong,
     Weak,
+    None,
+}
+
+/// pyw's never-stamped tier ("" / no candidates) is the default.
+impl Default for MatchTier {
+    fn default() -> Self {
+        MatchTier::None
+    }
 }
 
 impl MatchTier {
     pub fn is_weak(self) -> bool {
         matches!(self, MatchTier::Weak)
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MatchTier::Exact => "EXACT",
+            MatchTier::Strong => "STRONG",
+            MatchTier::Weak => "WEAK",
+            MatchTier::None => "NONE",
+        }
+    }
+}
+
+/// The router's per-entry view of a pasted link (bp_match entry shape:
+/// everything but title optional). Built from the SC resolve (ScMeta) for
+/// SoundCloud links, from the link itself for BP/YT ones.
+#[derive(Clone, Debug, Default)]
+pub struct ScEntry {
+    pub title: String,
+    /// publisher_metadata.artist — the real credit line; "" when absent.
+    pub artist: String,
+    /// The uploader's username (SC author field).
+    pub author: String,
+    /// Seconds (SC duration; yt-dlp seconds for YT).
+    pub duration: Option<f64>,
+    pub isrc: String,
+    pub bpm: Option<f64>,
+    pub url: String,
+    /// pyw entry["drm"]: a DRM YouTube URL — the SC row it lands on expects
+    /// a SC→YT delivery (sc_yt_expected).
+    pub drm: bool,
+}
+
+/// Canonical Beatport candidate row — both lanes normalise to this (bp_match
+/// "Canonical candidate row"; superset of pro_engine.track_from_result).
+/// Stringly-typed on purpose: the gate reads fields defensively
+/// (`row.get(k) or ""`), and the plan row rides them straight through.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    /// Track id; None when the row carried none (id-less rows still gate).
+    pub id: Option<String>,
+    pub title: String,
+    pub mix_name: String,
+    pub artist: String,
+    pub label: String,
+    pub album: String,
+    pub genre: String,
+    pub bpm: Option<f64>,
+    pub key: String,
+    pub isrc: Option<String>,
+    pub year: String,
+    /// Parsed seconds; None when neither side said.
+    pub duration: Option<f64>,
+    /// The raw value before parsing ("5:34", 249000, ...).
+    pub duration_raw: Option<String>,
+    pub preview_url: Option<String>,
+    pub stream_url: Option<String>,
+    pub artwork_url: Option<String>,
+    pub source: String,
+    /// "stream" (lane 2, own account) | "pro" (lane 1, PRO demo).
+    pub lane: String,
+    /// yt_match_candidate reads channel/uploader — the artist name.
+    pub channel: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,19 +135,23 @@ pub struct Track {
 /// One row of the download plan - the overlay's row spec, in Rust.
 /// `before`/`after` follow the v2.3.9 render rule: the span of `before`
 /// after the common prefix with `after` paints red, no strikethrough;
-/// `ask` gets the amber dotted underline.
-#[derive(Clone, Debug)]
+/// `ask` gets the amber dotted underline. `fate` carries the delivery
+/// tokens the AFTER cell appends ("weak", "weak → SC", "? asks",
+/// "duplicate", joined "  ·  " - pyw's `bits`).
+#[derive(Clone, Debug, Default)]
 pub struct PlanRow {
     pub idx: usize,
     pub from: Platform,
     pub before: String,
     /// Index in `before` where the red span starts (the removed label);
-    /// None = nothing cuts red.
+    /// None = nothing cuts red. Byte index (pyw str-index equivalent).
     pub cut_from: Option<usize>,
     pub after: String,
     pub ask: Option<String>,
     /// Chip rendered after `after`, e.g. "ask" or "dup".
     pub after_ask: Option<String>,
+    /// Fate tokens after `after` ("  ·  "-joined); "" when none.
+    pub fate: String,
     pub sc_dur: Option<String>,
     pub bp_dur: Option<String>,
     pub fmt: String,
