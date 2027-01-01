@@ -1,3 +1,41 @@
-fn main() {
-    println!("bpdl {} - Rust rewrite skeleton; see README.md", env!("CARGO_PKG_VERSION"));
+mod config;
+mod library;
+mod mock;
+mod model;
+mod plan;
+mod routing;
+mod ui;
+
+use config::Config;
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("bpdl {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "bpdl {} - Beatport / SoundCloud / YouTube downloader (Rust rewrite)\n\n\
+             usage:\n  \
+             bpdl              start the GUI\n  \
+             bpdl --version    print version\n\n\
+             config: %APPDATA%\\bpdl\\config.json",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+
+    let cfg = Config::load();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([1024.0, 640.0])
+            .with_title("bpdl"),
+        ..Default::default()
+    };
+    eframe::run_native("bpdl", options, Box::new(move |cc| {
+        Ok(Box::new(ui::App::new(cc, cfg)))
+    }))
 }

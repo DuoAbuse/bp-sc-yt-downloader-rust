@@ -154,6 +154,22 @@ hazards: `facts\engines.md`. Section map, GUI inventory, data flow,
 startup, CLI surface and the threading contract:
 `facts\pyw-architecture.md`.
 
+## Rust source layout (phase 1: GUI shell + mock plan)
+
+| File | Role |
+|---|---|
+| src/main.rs | Entry: `--version` / `--help`, config load, 1280x820 viewport (min 1024x640), `run_native` |
+| src/config.rs | Config struct, `%APPDATA%\bpdl\config.json` load/save (serde JSON) |
+| src/model.rs | Platform / MatchTier / Track / PlanRow data model |
+| src/plan.rs | Plan rows + plan-bar chip counts (real builder lands with phase 2) |
+| src/routing.rs | Source routing + overflow policy (stub, phase 2) |
+| src/library.rs | On-disk library / dup detection (stub, phase 2) |
+| src/mock.rs | 8 preview plan rows + detail-strip + log mocks for the viewer |
+| src/ui.rs | Palette (dark/light), JetBrains Mono setup, egui style, topbar, rail (9 setting groups), plan table, plan bar, detail strip, log panel |
+| src/fonts/ | JetBrains Mono Regular + Bold (SIL OFL) |
+
+Build: `cargo build --release` -> `target\release\bpdl.exe` (~5.8 MB, stripped).
+
 ## Decisions (grill round 1, answered 2027-01-01)
 
 - Q1 GUI framework: **egui/eframe** - Rust GUI library the whole app is
