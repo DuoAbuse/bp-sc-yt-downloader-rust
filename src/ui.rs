@@ -646,16 +646,27 @@ impl eframe::App for App {
                 pill(ui, q_rect, pal.band, Some(pal.line), 13.0);
                 paint_t(ui, q_rect.center().x - measure(ui, quota.clone()) / 2.0, cy, quota, qw);
                 rx -= qw + 22.0;
-                // lane segmented
-                let seg_w = 230.0;
-                let seg_rect =
-                    egui::Rect::from_center_size(egui::pos2(rx - seg_w / 2.0, cy), Vec2::new(seg_w, 28.0));
+                // lane segmented - content-width cells (the design's .seg
+                // buttons). The fixed 75px thirds clipped "my streaming"
+                // (mono 11 ~= 86px) into the next label.
+                let seg_h = 28.0;
+                let mut widths = Vec::new();
+                for (_, lab) in LANES.iter() {
+                    let t = RichText::new(*lab).size(11.0).color(pal.text2).monospace();
+                    widths.push(measure(ui, t) + 18.0);
+                }
+                let seg_w: f32 = widths.iter().sum::<f32>() + 4.0;
+                let seg_rect = egui::Rect::from_center_size(
+                    egui::pos2(rx - seg_w / 2.0, cy),
+                    Vec2::new(seg_w, seg_h),
+                );
                 pill(ui, seg_rect, pal.band, Some(pal.line), 8.0);
-                let cell = (seg_w - 4.0) / 3.0;
+                let mut cx = seg_rect.min.x + 2.0;
                 for (i, (val, lab)) in LANES.iter().enumerate() {
+                    let cw = widths[i];
                     let cr = egui::Rect::from_min_size(
-                        egui::pos2(seg_rect.min.x + 2.0 + cell * i as f32, seg_rect.min.y + 2.0),
-                        Vec2::new(cell, seg_rect.height() - 4.0),
+                        egui::pos2(cx, seg_rect.min.y + 2.0),
+                        Vec2::new(cw, seg_rect.height() - 4.0),
                     );
                     let active = self.cfg.lane == *val;
                     let resp =
@@ -668,12 +679,13 @@ impl eframe::App for App {
                         .color(if active { Color32::WHITE } else { pal.text2 })
                         .monospace();
                     let tw = measure(ui, t.clone());
-                    paint_t(ui, cr.center().x - tw / 2.0, cr.center().y, t, cell);
+                    paint_t(ui, cr.center().x - tw / 2.0, cr.center().y, t, cw);
                     if resp.clicked() && !active {
                         self.cfg.lane = val.to_string();
                         self.cfg.save();
                         ctx.request_repaint();
                     }
+                    cx += cw;
                 }
             });
 
