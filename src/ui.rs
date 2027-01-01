@@ -1029,52 +1029,43 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         return;
     };
 
-    if row.bp_title.is_empty() {
-        // no BP candidate - as-is card
-        card(ui, pal, st);
-        let x = st.min.x + pad;
-        let mut cy = st.min.y + 18.0;
-        let plat = row.from.code();
-        let col = match row.from {
-            Platform::Beatport => pal.bp,
-            Platform::SoundCloud => pal.sc,
-            Platform::YouTube => pal.yt,
-        };
-        paint_t(ui, x, cy, RichText::new(format!("NO BEATPORT CANDIDATE \u{00b7} {plat} AS-IS")).size(9.5).color(col).strong().monospace(), st.width());
-        cy += 20.0;
-        let tit = RichText::new(&row.before).size(12.0).color(pal.text).monospace();
-        let tw = st.width() - pad * 2.0;
-        paint_t(ui, x, cy, tit.clone(), tw);
-        cy += text_h(ui, tit, tw).max(16.0) + 4.0;
-        paint_t(ui, x, cy, RichText::new(&row.why).size(10.5).color(pal.text3).monospace(), tw);
-    } else {
-            let total_w = st.width() - pad * 2.0;
-            let sc_w = total_w * 0.30;
-            let vd_w = total_w * 0.34;
-            let bp_w = total_w - sc_w - vd_w - gap * 2.0;
-            let x0 = st.min.x + pad;
-            let y0 = st.min.y + pad;
-            let h = st.height() - pad * 2.0;
+    // Always three cards: source | verdict | BP-or-"no match". A
+    // delivery-only row (no BP candidate) keeps the same shape - the
+    // source card stands alone, the verdict stays empty, and the right
+    // card says "no match" with the reason underneath.
+    let total_w = st.width() - pad * 2.0;
+    let sc_w = total_w * 0.30;
+    let vd_w = total_w * 0.34;
+    let bp_w = total_w - sc_w - vd_w - gap * 2.0;
+    let x0 = st.min.x + pad;
+    let y0 = st.min.y + pad;
+    let h = st.height() - pad * 2.0;
 
-            // SC card
-            let sc_r = egui::Rect::from_min_size(egui::pos2(x0, y0), Vec2::new(sc_w, h));
-            card(ui, pal, sc_r);
-            let mut cy = sc_r.min.y + 16.0;
-            paint_t(ui, sc_r.min.x + pad, cy, RichText::new("SOUNDCLOUD").size(9.5).color(pal.sc).strong().monospace(), sc_w);
-            cy += 20.0;
-            let sc_t = RichText::new(fit1(ui, &row.before, 12.0, sc_w - pad * 2.0)).size(12.0).color(pal.text).monospace();
-            let sc_tw = sc_w - pad * 2.0;
-            paint_t(ui, sc_r.min.x + pad, cy, sc_t.clone(), sc_tw);
-            cy += text_h(ui, sc_t, sc_tw).max(16.0) + 4.0;
-            paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, sc_tw)).size(10.5).color(pal.text3).monospace(), sc_tw);
+    // source card (left): the delivery as-is - SC or YouTube
+    let sc_r = egui::Rect::from_min_size(egui::pos2(x0, y0), Vec2::new(sc_w, h));
+    card(ui, pal, sc_r);
+    let (plat_label, plat_col) = match row.from {
+        Platform::SoundCloud => ("SOUNDCLOUD", pal.sc),
+        Platform::YouTube => ("YOUTUBE", pal.yt),
+        Platform::Beatport => ("BEATPORT", pal.bp),
+    };
+    let mut cy = sc_r.min.y + 16.0;
+    let sc_tw = sc_w - pad * 2.0;
+    paint_t(ui, sc_r.min.x + pad, cy, RichText::new(plat_label).size(9.5).color(plat_col).strong().monospace(), sc_w);
+    cy += 20.0;
+    let sc_t = RichText::new(fit1(ui, &row.before, 12.0, sc_tw)).size(12.0).color(pal.text).monospace();
+    paint_t(ui, sc_r.min.x + pad, cy, sc_t.clone(), sc_tw);
+    cy += text_h(ui, sc_t, sc_tw).max(16.0) + 4.0;
+    paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, sc_tw)).size(10.5).color(pal.text3).monospace(), sc_tw);
 
-            // verdict card
-            let vd_r = egui::Rect::from_min_size(egui::pos2(sc_r.max.x + gap, y0), Vec2::new(vd_w, h));
-            card(ui, pal, vd_r);
-            let mut cy = vd_r.min.y + 16.0;
-            let vx = vd_r.min.x + pad;
-            paint_t(ui, vx, cy, RichText::new("VERDICT").size(9.5).color(pal.text3).strong().monospace(), vd_w);
-            cy += 18.0;
+    // verdict card (middle): empty when there is no BP match to judge
+    let vd_r = egui::Rect::from_min_size(egui::pos2(sc_r.max.x + gap, y0), Vec2::new(vd_w, h));
+    card(ui, pal, vd_r);
+    let mut cy = vd_r.min.y + 16.0;
+    let vx = vd_r.min.x + pad;
+    paint_t(ui, vx, cy, RichText::new("VERDICT").size(9.5).color(pal.text3).strong().monospace(), vd_w);
+    cy += 18.0;
+    if !row.bp_title.is_empty() {
             if row.weak_pending {
                 let ver = RichText::new("WEAK \u{00b7} pending confirm").size(12.0).color(pal.weak).strong().monospace();
                 let ver_tw = vd_w - pad * 2.0;
@@ -1139,21 +1130,40 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
                 let gy = gal.size().y;
                 ui.painter().galley(egui::pos2(vx, cy - gy / 2.0), gal, Color32::TRANSPARENT);
             }
+    }
 
-            // BP card
-            let bp_r = egui::Rect::from_min_size(egui::pos2(vd_r.max.x + gap, y0), Vec2::new(bp_w, h));
-            card(ui, pal, bp_r);
-            let mut cy = bp_r.min.y + 16.0;
-            paint_t(ui, bp_r.min.x + pad, cy, RichText::new("BEATPORT").size(9.5).color(pal.bp).strong().monospace(), bp_w);
-            cy += 20.0;
-            let bp_tw = bp_w - pad * 2.0;
-            let bp_t = RichText::new(fit1(ui, &row.bp_title, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
-            paint_t(ui, bp_r.min.x + pad, cy, bp_t.clone(), bp_tw);
-            cy += text_h(ui, bp_t, bp_tw).max(16.0) + 4.0;
-            let bp_s1 = RichText::new(fit1(ui, &row.bp_sub1, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace();
-            paint_t(ui, bp_r.min.x + pad, cy, bp_s1.clone(), bp_tw);
-            cy += text_h(ui, bp_s1, bp_tw).max(14.0) + 3.0;
-            paint_t(ui, bp_r.min.x + pad, cy, RichText::new(fit1(ui, &row.bp_sub2, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
+    // right card: the BP match, or "no match" with the reason
+    let bp_r = egui::Rect::from_min_size(egui::pos2(vd_r.max.x + gap, y0), Vec2::new(bp_w, h));
+    card(ui, pal, bp_r);
+    let mut cy = bp_r.min.y + 16.0;
+    let bp_tw = bp_w - pad * 2.0;
+    let bx = bp_r.min.x + pad;
+    if !row.bp_title.is_empty() {
+        paint_t(ui, bx, cy, RichText::new("BEATPORT").size(9.5).color(pal.bp).strong().monospace(), bp_w);
+        cy += 20.0;
+        let bp_t = RichText::new(fit1(ui, &row.bp_title, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
+        paint_t(ui, bx, cy, bp_t.clone(), bp_tw);
+        cy += text_h(ui, bp_t, bp_tw).max(16.0) + 4.0;
+        let bp_s1 = RichText::new(fit1(ui, &row.bp_sub1, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace();
+        paint_t(ui, bx, cy, bp_s1.clone(), bp_tw);
+        cy += text_h(ui, bp_s1, bp_tw).max(14.0) + 3.0;
+        paint_t(ui, bx, cy, RichText::new(fit1(ui, &row.bp_sub2, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
+    } else {
+        paint_t(ui, bx, cy, RichText::new("NO MATCH").size(9.5).color(pal.text2).strong().monospace(), bp_w);
+        cy += 20.0;
+        let nm = RichText::new(fit1(ui, &row.why, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
+        paint_t(ui, bx, cy, nm.clone(), bp_tw);
+        cy += text_h(ui, nm, bp_tw).max(16.0) + 4.0;
+        let label = match row.from {
+            Platform::YouTube => "delivery \u{00b7} youtube",
+            Platform::Beatport => "delivery \u{00b7} beatport",
+            Platform::SoundCloud => "delivery \u{00b7} soundcloud",
+        };
+        let t = RichText::new(label).size(9.5).color(pal.text2).monospace();
+        let w = measure(ui, t.clone()) + 12.0;
+        let cr = egui::Rect::from_min_size(egui::pos2(bx, cy - 8.5), Vec2::new(w, 17.0));
+        pill(ui, cr, pal.band, Some(pal.line), 8.0);
+        paint_t(ui, cr.min.x + 6.0, cy, t, w - 12.0);
     }
 }
 
