@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>bpdl - layout (b) preview</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#1b1d22; --panel:#25272e; --band:#1a1c21; --band-sel:#2b3a52;
+  --sep:#262931; --text:#e8e9ec; --ghost:#c9ccd4; --faint:#8b8f9a;
+  --accent:#4f7cff; --arrow:#85aaff; --cut:#e5766b; --ask:#c99a3f;
+  --weak:#e8c46a; --strong:#5cb87a; --ok:#57b87a; --warn:#ff7b72;
+  --bp:#2ea864; --sc:#f26522; --yt:#e8484f;
+  --chip-bg:#2e313a; --chip-fg:#dfe2e8; --hover:#20222a;
+  --chip-on:#9db4ff; --chip-ask:#dcb264;
+}
+html[data-theme="light"]{
+  --bg:#eceef1; --panel:#ffffff; --band:#f5f6f8; --band-sel:#d8e4f7;
+  --sep:#dfe2e7; --text:#23252b; --ghost:#4c505a; --faint:#666b74;
+  --accent:#3b63e0; --arrow:#2f55d4; --cut:#b34232; --ask:#a87b1f;
+  --weak:#8f6812; --strong:#2e8b57; --ok:#2e8b57; --warn:#c94a41;
+  --bp:#22854e; --sc:#d95a15; --yt:#c93a40;
+  --chip-bg:#e8eaee; --chip-fg:#4c505a; --hover:#eef1f6;
+  --chip-on:#2c4ec9; --chip-ask:#6f4e0e;
+}
+body{font:13px/1.45 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text)}
+.shell{display:flex;flex-direction:column;height:100vh;min-width:1120px}
+
+/* topbar */
+.topbar{display:flex;align-items:center;gap:14px;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--sep)}
+.brand{font-weight:600;font-size:15px}
+.note,.quota{font-size:11.5px;color:var(--faint)}
+.quota{margin-left:auto}
+#themeBtn{font:inherit;font-size:12px;padding:4px 12px;border-radius:5px;border:1px solid var(--sep);background:var(--chip-bg);color:var(--text);cursor:pointer}
+
+/* body split */
+.body{display:flex;flex:1;min-height:0}
+.rail{width:268px;flex:none;background:var(--panel);border-right:1px solid var(--sep);overflow-y:auto;padding:4px 14px 14px}
+.rail h4{font-size:11px;color:var(--faint);font-weight:600;margin:16px 0 7px}
+.pl{display:flex;gap:8px;align-items:flex-start;padding:4px 0}
+.pl input{margin-top:3px;accent-color:var(--accent);width:15px;height:15px}
+.pl .nm{font-size:12.5px}
+.pl .url{font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:200px}
+.addpl{font-size:12px;color:var(--ghost);padding:4px 0;cursor:pointer}
+.frow{display:flex;align-items:center;gap:8px;padding:3px 0;font-size:12.5px}
+.frow .lab{color:var(--faint);font-size:11.5px;flex:none;width:86px}
+.field{flex:1;background:var(--band);border:1px solid var(--sep);border-radius:5px;padding:4px 8px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.field.dis{color:var(--faint)}
+.sw{position:relative;width:30px;height:17px;flex:none;display:inline-block}
+.sw input{opacity:0;width:0;height:0;position:absolute}
+.sw i{position:absolute;inset:0;background:var(--sep);border-radius:9px;transition:.15s}
+.sw i:before{content:"";position:absolute;width:13px;height:13px;left:2px;top:2px;background:var(--ghost);border-radius:50%;transition:.15s}
+.sw input:checked+i{background:var(--accent)}
+.sw input:checked+i:before{transform:translateX(13px);background:#fff}
+.cats{display:flex;flex-wrap:wrap;gap:4px}
+.chip{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:var(--chip-bg);color:var(--chip-fg);cursor:default}
+.chip.on{background:rgba(79,124,255,.22);color:var(--chip-on)}
+.opt{display:flex;gap:8px;align-items:center;padding:3px 0;font-size:12.5px}
+.opt input{accent-color:var(--accent);width:15px;height:15px}
+.railfoot{margin-top:18px;border-top:1px solid var(--sep);padding-top:12px;display:flex;flex-direction:column;gap:6px}
+.btn{font:inherit;font-size:12px;padding:6px 12px;border-radius:5px;border:1px solid var(--sep);background:var(--chip-bg);color:var(--text);cursor:pointer;text-align:center}
+.btn.accent{background:#3b63e0;border-color:#3b63e0;color:#fff;font-weight:600}
+.btn.ghost{background:transparent;color:var(--ghost)}
+.btnrow{display:flex;gap:6px}
+.mini{font-size:11.5px;color:var(--faint);display:flex;gap:10px;padding:1px 0;cursor:pointer}
+
+/* main column */
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+.planbar{display:flex;align-items:center;gap:6px;padding:8px 14px;border-bottom:1px solid var(--sep);background:var(--panel)}
+.planbar .hint{font-size:11.5px;color:var(--faint);margin-left:10px}
+.planbar .sp{flex:1}
+.planbar .btn{padding:4px 10px;font-size:11.5px}
+
+.tablewrap{flex:1;overflow:auto;background:var(--band)}
+table.plan{table-layout:fixed;width:100%;border-collapse:collapse}
+.plan th{position:sticky;top:0;background:var(--panel);font-size:10.5px;font-weight:600;letter-spacing:.4px;color:var(--faint);text-align:left;padding:8px 10px;border-bottom:1px solid var(--sep);z-index:2}
+.plan td{padding:7px 10px;border-bottom:1px solid var(--sep);vertical-align:middle}
+.plan tr:hover td{background:var(--hover)}
+.plan tr.sel td{background:var(--band-sel)}
+.num{font:11.5px Consolas,monospace;color:var(--ghost);white-space:nowrap}
+.arr{color:var(--arrow);font-weight:700;font-size:14px;text-align:center}
+.ttl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+.cut{color:var(--cut)}
+.ask{text-decoration:underline dotted var(--ask);text-underline-offset:3px}
+.why{font-size:11.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quota{font-size:11.5px;color:var(--ghost);white-space:nowrap}
+tr.weak .quota,tr.weak .why{color:var(--weak)}
+.plan tr.sel .why,.plan tr.sel .quota{color:var(--ghost)}
+.plan tr.sel.weak .why,.plan tr.sel.weak .quota{color:var(--weak)}
+.badge{display:inline-block;font:700 9px/1 Consolas,monospace;padding:3px 5px;border-radius:3px;color:#fff;letter-spacing:.5px}
+.badge.bp{background:#1e854a} .badge.sc{background:#c24d11} .badge.yt{background:var(--yt)}
+.chip.askc{background:rgba(201,154,63,.16);color:var(--chip-ask)}
+.chip.weakc{background:rgba(232,196,106,.15);color:var(--weak)}
+.chip.dupc{background:var(--chip-bg);color:var(--faint)}
+.chip b{font-weight:600}
+.chip b.bp{color:var(--bp)} .chip b.sc{color:var(--sc)} .chip b.yt{color:var(--yt)} .chip b.wk{color:var(--weak)}
+
+/* compare strip */
+.strip{display:flex;gap:12px;padding:12px 14px;border-top:1px solid var(--sep);background:var(--panel);align-items:stretch}
+.card{flex:1;display:flex;gap:12px;align-items:center;background:var(--band);border:1px solid var(--sep);border-radius:8px;padding:10px 14px;min-width:0}
+.card.right{flex-direction:row-reverse;text-align:right}
+.coverwrap{width:72px;height:72px;flex:none;position:relative}
+.coverimg{width:100%;height:100%;object-fit:cover;border-radius:6px;display:block}
+.cover{width:72px;height:72px;border-radius:6px;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:13px}
+.cover.sc{background:linear-gradient(135deg,var(--sc),#a33f0e)}
+.cover.bp{background:linear-gradient(135deg,var(--bp),#1a6b3d)}
+.cmeta{min-width:0}
+.cttl{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.csub{font-size:11.5px;color:var(--ghost);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0 8px}
+.verdict{width:320px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}
+.vhead{font-size:12px;color:var(--ghost)}
+.vhead .chip{font-size:11px;font-weight:600}
+.vsigs{display:flex;flex-wrap:wrap;gap:4px;justify-content:center}
+.vact{display:flex;gap:8px;margin-top:2px}
+
+/* log strip */
+.logstrip{height:108px;overflow:auto;border-top:1px solid var(--sep);background:var(--bg);padding:8px 14px;font:11.5px/1.7 Consolas,monospace}
+.lok{color:var(--ok)} .ldl{color:var(--accent)} .lskip{color:var(--faint)} .linfo{color:var(--ghost)} .lerr{color:var(--warn)}
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <div class="topbar">
+    <span class="brand">bpdl</span>
+    <span class="note">0.1.0 &middot; layout (b) preview &middot; row 1 real plan data, rows 2-8 synthetic</span>
+    <span class="quota">PRO demo &middot; 3/10 FLAC &middot; 12/50 today &middot; resets in 4:12:33</span>
+    <button id="themeBtn">light mode</button>
+  </div>
+
+  <div class="body">
+
+    <aside class="rail">
+      <h4>Playlists</h4>
+      <label class="pl"><input type="checkbox" checked><span><span class="nm">Hard Techno V2</span><br><span class="url">soundcloud.com/sets/hard-techno-v2-144-tracks</span></span></label>
+      <label class="pl"><input type="checkbox" checked><span><span class="nm">Defqon 2026</span><br><span class="url">soundcloud.com/sets/defqon-weekend-2026</span></span></label>
+      <div class="addpl">+ Add playlist</div>
+
+      <h4>Destination</h4>
+      <div class="frow"><span class="lab">Save to</span><span class="field">C:\Music</span></div>
+      <div class="frow"><span class="lab">Subfolder</span><label class="sw"><input type="checkbox" checked><i></i></label><span style="font-size:12px">per playlist</span></div>
+
+      <h4>Output</h4>
+      <div class="frow"><span class="lab">Format</span><span class="field">flac</span></div>
+      <div class="frow"><span class="lab">MP3 bitrate</span><span class="field dis">320 &middot; mp3 only</span></div>
+
+      <h4>Title cleaning</h4>
+      <div class="cats">
+        <span class="chip on">freedl</span><span class="chip on">premiere</span><span class="chip on">credit</span><span class="chip on">censor</span><span class="chip">buymark</span><span class="chip">official</span><span class="chip">promoout</span><span class="chip on">mangled</span><span class="chip on">fold</span>
+      </div>
+
+      <h4>Download options</h4>
+      <label class="opt"><input type="checkbox" checked>Embed tags</label>
+      <label class="opt"><input type="checkbox" checked>Embed cover art</label>
+      <label class="opt"><input type="checkbox" checked>Retry DRM-blocked on YouTube</label>
+      <label class="opt"><input type="checkbox" checked>Skip already downloaded</label>
+      <label class="opt"><input type="checkbox" checked>Random pause <span class="num" style="margin-left:4px">1.0-1.5s</span></label>
+      <label class="opt"><input type="checkbox" checked>Retry rate-limited</label>
+
+      <h4>Rekordbox</h4>
+      <div class="frow"><label class="sw"><input type="checkbox" checked><i></i></label><span style="font-size:12px">sync after download</span></div>
+      <div class="frow"><span class="lab">Parent folder</span><span class="field">Soundcloud Playlists</span></div>
+
+      <div class="railfoot">
+        <button class="btn accent">Plan</button>
+        <button class="btn">Download</button>
+        <div class="btnrow"><button class="btn ghost" style="flex:1">Cancel</button><button class="btn ghost" style="flex:1">Pause</button><button class="btn ghost" style="flex:1">Retry failed</button></div>
+        <div class="mini"><span>Clean free-dl</span><span>Open folder</span><span>Clear log</span></div>
+      </div>
+    </aside>
+
+    <main>
+      <div class="planbar">
+        <span class="chip">BP <b class="bp">5</b></span>
+        <span class="chip">SC <b class="sc">2</b></span>
+        <span class="chip">YT <b class="yt">1</b></span>
+        <span class="chip">weak <b class="wk">2</b></span>
+        <span class="chip">dup <b>1</b></span>
+        <span class="hint">click a row to compare &middot; right-click toggles the BP decision</span>
+        <span class="sp"></span>
+        <button class="btn ghost">Reject all weak</button>
+        <button class="btn ghost">Accept all weak</button>
+      </div>
+
+      <div class="tablewrap">
+        <table class="plan">
+          <colgroup>
+            <col style="width:36px"><col style="width:44px"><col><col style="width:30px"><col><col style="width:52px"><col style="width:52px"><col style="width:52px"><col style="width:104px"><col style="width:264px">
+          </colgroup>
+          <thead><tr>
+            <th>#</th><th>FROM</th><th>TRACK BEFORE</th><th></th><th>TRACK AFTER</th><th>SC DUR</th><th>BP DUR</th><th>FMT</th><th>QUOTA</th><th>WHY</th>
+          </tr></thead>
+          <tbody>
+            <tr class="sel" title="tier WEAK - pending confirm - rank 0.65">
+              <td class="num">1</td>
+              <td><span class="badge bp">BP</span></td>
+              <td class="ttl">Klangkuenstler ft. Sant - Toter Schmetterling <span class="ask">(Original Mix)</span></td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Toter Schmetterling (Extended Mix) <span class="chip askc">ask</span></td>
+              <td class="num">3:54</td><td class="num">5:13</td><td class="num">flac</td>
+              <td class="quota">credit full &middot; weak</td>
+              <td class="why" title="credit full; same recording; |dur| 79.1s; ISRC diff; rank 0.65">credit full; same recording; |dur| 79.1s; ISRC diff; rank 0.65</td>
+            </tr>
+            <tr title="tier EXACT - rank 0.94">
+              <td class="num">2</td>
+              <td><span class="badge bp">BP</span></td>
+              <td class="ttl">Sant - Bassface <span class="cut">(Original Mix)</span></td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Bassface (Original Mix)</td>
+              <td class="num">4:02</td><td class="num">4:02</td><td class="num">flac</td>
+              <td class="quota">credit full</td>
+              <td class="why" title="credit full; same recording; duration match; ISRC match; rank 0.94">credit full; same recording; duration match; ISRC match; rank 0.94</td>
+            </tr>
+            <tr title="tier STRONG - rank 0.88">
+              <td class="num">3</td>
+              <td><span class="badge bp">BP</span></td>
+              <td class="ttl">Klangkuenstler - Totenbeschauer</td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Totenbeschauer (Original Mix)</td>
+              <td class="num">3:58</td><td class="num">3:58</td><td class="num">flac</td>
+              <td class="quota">credit full</td>
+              <td class="why" title="credit full; same recording; duration match; rank 0.88">credit full; same recording; duration match; rank 0.88</td>
+            </tr>
+            <tr title="no BP match - SC as-is">
+              <td class="num">4</td>
+              <td><span class="badge sc">SC</span></td>
+              <td class="ttl">Drumcorruption - Kopfnicker</td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Drumcorruption - Kopfnicker</td>
+              <td class="num">3:41</td><td class="num">&ndash;</td><td class="num">mp3</td>
+              <td class="quota">as-is</td>
+              <td class="why" title="no BP match in 100 candidates; duration 3:41">no BP match in 100 candidates; duration 3:41</td>
+            </tr>
+            <tr class="weak" title="tier WEAK - rejected - SC fallback">
+              <td class="num">5</td>
+              <td><span class="badge sc">SC</span></td>
+              <td class="ttl">Sant &amp; Dorkeda - Rottweiler <span class="ask">(Extended)</span></td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Sant &amp; Dorkeda - Rottweiler</td>
+              <td class="num">4:15</td><td class="num">4:15</td><td class="num">mp3</td>
+              <td class="quota">F &#8594; SC</td>
+              <td class="why" title="BP WEAK rejected - SC fallback; duration match">BP WEAK rejected - SC fallback; duration match</td>
+            </tr>
+            <tr title="duplicate of row 2 - on disk">
+              <td class="num">6</td>
+              <td><span class="badge bp">BP</span></td>
+              <td class="ttl">Act of Fools - Hammer</td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Hammer (Original Mix) <span class="chip dupc">dup</span></td>
+              <td class="num">3:33</td><td class="num">3:33</td><td class="num">flac</td>
+              <td class="quota">credit partial</td>
+              <td class="why" title="duplicate of #2 - on disk, archive hit">duplicate of #2 - on disk, archive hit</td>
+            </tr>
+            <tr title="DRM-blocked - YouTube fallback">
+              <td class="num">7</td>
+              <td><span class="badge yt">YT</span></td>
+              <td class="ttl">Schattenfaenger - Nachtfalter <span class="ask">(Premiere)</span></td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Nachtfalter</td>
+              <td class="num">4:48</td><td class="num">&ndash;</td><td class="num">mp3</td>
+              <td class="quota">as-is</td>
+              <td class="why" title="DRM-blocked on SC - YouTube fallback; premiere label stripped">DRM-blocked on SC - YouTube fallback; premiere label stripped</td>
+            </tr>
+            <tr title="FLAC quota hit - AAC overflow">
+              <td class="num">8</td>
+              <td><span class="badge bp">BP</span></td>
+              <td class="ttl">Acid Hans - Treiber</td>
+              <td class="arr">&#8594;</td>
+              <td class="ttl">Treiber (Extended Mix)</td>
+              <td class="num">3:29</td><td class="num">3:29</td><td class="num">aac</td>
+              <td class="quota">credit aac</td>
+              <td class="why" title="FLAC quota hit - AAC 256 overflow">FLAC quota hit - AAC 256 overflow</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="strip">
+        <div class="card">
+          <div class="cover sc">SC</div>
+          <div class="cmeta">
+            <div class="cttl">Klangkuenstler ft. Sant - Toter Schmetterling</div>
+            <div class="csub">klangkuenstler &middot; 2024 &middot; 3:54</div>
+            <button class="btn ghost">Open on SoundCloud</button>
+          </div>
+        </div>
+        <div class="verdict">
+          <div class="vhead"><span class="chip weakc">WEAK</span> &nbsp;pending confirm</div>
+          <div class="vsigs">
+            <span class="chip">credit full</span><span class="chip">same recording</span><span class="chip">duration off 79.1s</span><span class="chip">ISRC diff</span><span class="chip">year unknown</span><span class="chip">rank 0.65</span>
+          </div>
+          <div class="vact"><button class="btn accent">Accept BP</button><button class="btn ghost">Reject &#8594; SC</button></div>
+        </div>
+        <div class="card right">
+          <div class="cover bp">BP</div>
+          <div class="cmeta">
+            <div class="cttl">Toter Schmetterling (Extended Mix)</div>
+            <div class="csub">Sant, KlangKuenstler &middot; Outworld &middot; 2025</div>
+            <div class="csub" style="margin-bottom:8px">156 BPM &middot; 8A &middot; Hard Techno &middot; 5:13 &middot; FLAC</div>
+            <button class="btn ghost">Open on Beatport</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="logstrip">
+        <div><span class="lok">ok</span>&nbsp;&nbsp; [plan] 8 rows routed &mdash; BP 5 &middot; SC 2 &middot; YT 1 &middot; weak 2 pending</div>
+        <div><span class="ldl">dl</span>&nbsp;&nbsp; Treiber (Extended Mix) &mdash; 62% &middot; 4.1 MB/s &middot; eta 11s</div>
+        <div><span class="lskip">skip</span>&nbsp; Kopfnicker &mdash; on disk (archive hit)</div>
+        <div><span class="linfo">info</span>&nbsp; plan written &mdash; bp-plan-last.json</div>
+      </div>
+    </main>
+
+  </div>
+</div>
+
+<script>
+document.getElementById('themeBtn').addEventListener('click',function(){
+  var h=document.documentElement, dark=h.dataset.theme==='dark';
+  h.dataset.theme=dark?'light':'dark';
+  this.textContent=dark?'dark mode':'light mode';
+});
+document.querySelectorAll('.plan tbody tr').forEach(function(tr){
+  tr.style.cursor='pointer';
+  tr.addEventListener('click',function(){
+    document.querySelectorAll('.plan tbody tr').forEach(function(r){r.classList.remove('sel')});
+    tr.classList.add('sel');
+  });
+});
+</script>
+</body>
+</html>

@@ -175,3 +175,24 @@ startup, CLI surface and the threading contract:
   GitHub repo, not the workspace repo. `gh` CLI not installed - user
   creates the empty repo (or provides a token), then `remote add` +
   push. Crate/binary name `bpdl`.
+
+## Grill round 2 (asked + answered 2027-01-01; Q10 pending preview)
+
+- Q8 Identity: **BP/SC/YT badge colors stay** (green/orange/red) plus
+  the semantics (red cut text, amber ask/weak, tier colors); **dark
+  default + light mode as a setting**; the rest of the palette is
+  rework-at-discretion if the design pass can make it better.
+- Q9 Type: delegated -> **Segoe UI + Consolas numerals** (system
+  fonts, zero bundle).
+- Q10 Layout: preview of (b) - hero plan table + collapsible left rail
+  + bottom log strip - requested; delivered as
+  `design\layout-b-preview.html` (row 1 = real plan data, rows 2-8
+  synthetic fillers); answer pending.
+- Q11 Port order: delegated -> **config+schema -> viewer shell over
+  real bp-plan-last.json -> Beatport search -> plan generation** last.
+- Q12 Tests: delegated -> **golden-file differential vs pyw outputs +
+  unit tests**; live side-by-side returns as 1.0 acceptance testing.
+- Q5+Q13 merged (tools): **resolve yt-dlp + ffmpeg on the PC -> use
+  them + update-check on every start** (same checks as the current
+  app: pip yt-dlp, BtbN ffmpeg); if not present -> install/bundle.
+  No forced copy when they resolve.
