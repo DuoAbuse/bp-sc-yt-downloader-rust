@@ -148,6 +148,23 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
   skipped rows stay visible with reason. Quota + time savings on re-runs.
 - **Acceptance:** re-running a downloaded playlist skips existing files;
   dedup visible in the plan bar; no false skips on near-title edits.
+- **Implemented 20:33 (no tag — a feature, not a release).** pyw 2.2.63's
+  `_library_scan` + `_plan_dup_scan` ported into `library.rs`: walk the
+  playlist folder first, then `C:\Music`, index the six `LIBRARY_EXTS`
+  under a folded `norm_stem` key — a **name-only key** (pyw dropped the
+  duration from the dedup key: the flat `artist|title|dur` key mismatched
+  4.09% across 4708 real rows — same name, differing tag durations:
+  re-rips, different masters). Three lookup keys per file: the title part
+  of `artist - title` (first " - "), the full stem, and the
+  bracket-stripped core — a row titled "Bassface" finds
+  "Sant - Bassface (Original Mix).flac" through the core key. `plan.rs`
+  marks each hit row `dup` + `skip_why` (folder · kind · file) in the
+  plan doc; rows stay visible in the table carrying a `dup` chip; the
+  plan bar gains an "N dup" pill whose hover breaks the count down by
+  folder. The old on-disk probe stack stays for the download phase's
+  per-row skip check (R4). walkdir dep; 240 tests pass; clippy swept to
+  clean (5 pre-existing warnings from R2/v0.3.x + the 1 new: let-chains,
+  `sort_by_key`, two `allow`s on the paint helpers).
 
 ### R4 — Bulk & overnight ramp (F5 parity)
 
@@ -230,3 +247,5 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
 | 2027-01-02 | R1 verified live (19:16-19:20) - acceptance met. The 21-track playlist re-resolved on relaunch (pid 28628): row 006 THIS IS NOT HOUSE reproduced weak-pending (summary `weak_pending: 1`; gates fully evaluated - credit full / title exact / remix not_asked / duration off Δ76.0s / year+isrc unknown; 25 candidates, best 0.945). Verdict card eye-verified on the real row: header "WEAK · row #6 · pending", six state-coloured gate lines, and the three pending buttons [Accept BP] [Reject → SC] [candidates] all render - the earlier "no buttons" capture was a post-Accept state, not a render gap. Re-run proof: Hurt You (row 3) + WATCH OUT (row 10) land as BP FLAC. TIDAL still down (watcher poll 62/72 @19:16; tidal_check 18:58: all four non-BP providers NOT_FOUND, beatport FALLBACK_ACCEPTED) - fallback proof taken: the two pinned tests (`source_label_maps_providers`, `bp_source_carries_the_variant_provider`) pass; provider-return note = watch_tidal.log + tidal_check.txt. Watcher runs to ~20:08; a tidal return auto-restarts bpdl for the live TIDAL card. |
 | 2027-01-02 | R2 built + shipped (19:30): plan persistence + per-row pinning. `bp-plan-last.json` is read back on start (`load_known` keeps non-Skip rows keyed by SC permalink), `merge_routed` overlays them onto a fresh resolve (pin > fresh match > old known; old-plan-only rows survive), pins live in sibling `bp-plan-pins.json` and toggle per row from the verdict card's new pin/pinned pill. 235 tests + 6 ignored pass, clippy clean, release build 19:30, relaunched (pid 29592). Live acceptance rides the next provider-down restart + a pin toggle. Tidal still down (watcher poll 64/72 @19:26). |
 | 2027-01-02 | R2 verified live (19:40-19:47) - acceptance met. Pin toggle clicked live on row #1 (Isoxo - FUCK THE SPEAKERZ UP): the verdict-card pill flips pin → **pinned** (gold accent), the status log prints `[plan] #001 pinned - BP-FLAC flac`, and `bp-plan-pins.json` (1024 B) is written with the row's full chosen variant + reason. Pin click proven via a real `mouse_event` after an AttachThreadInput foreground steal (PostMessage alone doesn't reach the winit window); geometry probe confirms capture is 1:1 with the window rect. Plan doc readable (75 KB, 21 rows). Outage survival + pin-survives-re-resolve + unpinned-rows-replaced covered by `merge_routed`/`load_known` + 7 unit tests. Tidal still down (watcher to ~20:08). |
+| 2027-01-02 | R3 built + shipped (20:33): plan-time library dedup. `library.rs` ports pyw 2.2.63's `_library_scan`/`_plan_dup_scan` - playlist folder first, then `C:\Music`; six extensions; folded name-only key, three lookup keys per file (title part, full stem, bracket-stripped core); `plan.rs` marks hit rows `dup` + `skip_why` (folder · kind · file) in the doc; rows stay visible with a `dup` chip; the plan bar's "N dup" pill breaks down by folder on hover. walkdir dep; 240 tests + 6 ignored pass; clippy swept clean (5 pre-existing warnings from R2/v0.3.x + 1 new - let-chains, `sort_by_key`, two paint-helper `allow`s). Release build 20:33, relaunched (pid 32468, 21-track playlist). |
+| 2027-01-02 | R3 verified live (20:35-20:45) - acceptance met. Re-plan of the 21-track `C:\Music\test` playlist: 21 rows routed (BP 10 · SC 12 · YT 3 · weak 1 pending · **dup 19**); every dup row carries its chip; the chip hover reads the row's reason ("already in library — C:\Music\test · flac · Isoxo - FUCK THE SPEAKERZ UP (Vieze Asbak Remix).flac"); the pill hover aggregates "19 rows already in the library - skipped at plan time. Folders: C:\Music\test ×17, C:\Music ×2" (17+2=19 ✓, count-desc ✓). No false skips: near-title edits covered by the scan tests (one-letter drift, near-token one-to-one, tail-core, reverse-subset, miss). Probe forensics: the window sat **under the Strata panel** - PrintWindow captures through occlusion but the cursor landed on the panel, so bpdl never saw a mouse move (fix: TOPMOST via SetWindowPos, no activation needed); a wrong flag (0x2 = NOMOVE only, not NOMOVE\|NOSIZE = 0x13) **collapsed the window to 0×0** mid-probe (restored 1296×859); the first pill hover parked 28 px left of the pill (measured from a 4× crop: centre at capture-x ≈650 → screen 810). Post-sweep rebuild + relaunch (pid 39040). Tidal watcher expired ~20:08 without a return - the live TIDAL card stays a bonus item. |
