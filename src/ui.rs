@@ -1488,7 +1488,7 @@ impl CentralPanelish {
                             }
                         }
                     }
-                    provs.sort_by(|a, b| b.1.cmp(&a.1));
+                    provs.sort_by_key(|&(_, c)| std::cmp::Reverse(c));
                     let rows_s = if gate == 1 { "" } else { "s" };
                     let tip = if provs.is_empty() {
                         format!(
@@ -1514,7 +1514,65 @@ impl CentralPanelish {
                     x += w + 8.0;
                 }
                 if dup > 0 {
-                    pill_text(ui, x, cy, RichText::new(format!("{dup} dup")).size(11.0).color(pal.text2).monospace(), pal.band, Some(pal.line), 8.0);
+                    // R3: the skipped rows carry the library reason -
+                    // the hover breaks the count down by folder.
+                    let txt = RichText::new(format!("{dup} dup"))
+                        .size(11.0)
+                        .color(pal.text2)
+                        .monospace();
+                    let w = measure(ui, txt.clone()) + 16.0;
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(x, cy - 11.0),
+                        Vec2::new(w, 22.0),
+                    );
+                    let resp = ui.interact(
+                        rect,
+                        ui.make_persistent_id("dup_pill"),
+                        egui::Sense::hover(),
+                    );
+                    pill(ui, rect, pal.band, Some(pal.line), 8.0);
+                    paint_t(ui, rect.min.x + 8.0, cy, txt, w - 16.0);
+                    let mut folders: Vec<(String, usize)> = Vec::new();
+                    for r in &rows {
+                        if !r.dup {
+                            continue;
+                        }
+                        let f = r
+                            .skip_why
+                            .split(" \u{00b7} ")
+                            .next()
+                            .unwrap_or("")
+                            .trim_start_matches("already in library \u{2014} ")
+                            .trim()
+                            .to_string();
+                        match folders.iter_mut().find(|(n, _)| *n == f) {
+                            Some((_, c)) => *c += 1,
+                            None => folders.push((f, 1)),
+                        }
+                    }
+                    folders.sort_by_key(|&(_, c)| std::cmp::Reverse(c));
+                    let rows_s = if dup == 1 { "" } else { "s" };
+                    let tip = if folders.is_empty() {
+                        format!(
+                            "{dup} row{rows_s} already in the library - skipped at plan time"
+                        )
+                    } else {
+                        let list: Vec<String> = folders
+                            .iter()
+                            .map(|(n, c)| {
+                                if *c > 1 {
+                                    format!("{n} \u{00d7}{c}")
+                                } else {
+                                    n.clone()
+                                }
+                            })
+                            .collect();
+                        format!(
+                            "{dup} row{rows_s} already in the library - skipped at plan time.\nFolders: {}",
+                            list.join(", ")
+                        )
+                    };
+                    resp.on_hover_text(tip);
                 }
                 // right: download/retry + weak chip + buttons (right-anchored)
                 let mut right = pb.max.x - 12.0;
@@ -1557,15 +1615,15 @@ impl CentralPanelish {
                             // gate phase fails those rows into the retry
                             // list rather than blocking the whole plan.
                             let gate_rows = app.routed.iter().filter(|r| r.source.is_gate()).count();
-                            if gate_rows > 0 {
-                                if let Err(e) = crate::sc_gate::preflight(&app.cfg) {
-                                    app.log(
-                                        "warn",
-                                        &format!(
-                                            "[run] gate-dl unavailable for {gate_rows} gated row(s): {e}"
-                                        ),
-                                    );
-                                }
+                            if gate_rows > 0
+                                && let Err(e) = crate::sc_gate::preflight(&app.cfg)
+                            {
+                                app.log(
+                                    "warn",
+                                    &format!(
+                                        "[run] gate-dl unavailable for {gate_rows} gated row(s): {e}"
+                                    ),
+                                );
                             }
                             let source = RunSource::Plan {
                                 routed: app.routed.clone(),
@@ -1888,6 +1946,16 @@ fn paint_row(ui: &Ui, pal: &Pal, row: &PlanRow, r: egui::Rect, cols: [f32; 9]) {
             8.0,
         );
         paint_t(ui, cr.min.x + 6.0, cy, t, cw2 - 12.0);
+        // R3: the dup chip carries the library reason - folder, kind,
+        // file name of the first hit in scan order.
+        if ch == "dup" && !row.skip_why.is_empty() {
+            let resp = ui.interact(
+                cr,
+                ui.make_persistent_id(("dupwhy", row.idx)),
+                egui::Sense::hover(),
+            );
+            resp.on_hover_text(format!("dup\n\n{}", row.skip_why));
+        }
     }
 
     // durations
@@ -2205,6 +2273,7 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
 /// `vx` is the card's left text edge, `cy` the line's centre (advanced by
 /// one row pitch). The dot column at the card's right edge repeats the
 /// state's colour so ok/fail reads at a glance without the text.
+#[allow(clippy::too_many_arguments)] // one cell per arg: the card's line columns
 fn verdict_line(ui: &Ui, pal: &Pal, vx: f32, cy: &mut f32, card_w: f32, label: &str, value: &str, col: Color32) {
     let lab = RichText::new(label).size(9.5).color(pal.text3).monospace();
     let tw = card_w * 0.30;
@@ -2222,6 +2291,7 @@ fn verdict_line(ui: &Ui, pal: &Pal, vx: f32, cy: &mut f32, card_w: f32, label: &
 /// the per-gate lines, the score/pool footer, and the controls row
 /// (candidates toggle; Accept/Reject when a weak match pends). `cy`
 /// arrives below the VERDICT header and advances per painted line.
+#[allow(clippy::too_many_arguments)] // the card paints from the row, its gates, and the layout state
 fn paint_verdict(
     ui: &mut Ui,
     pal: &Pal,

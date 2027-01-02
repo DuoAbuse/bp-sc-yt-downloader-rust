@@ -193,6 +193,11 @@ pub struct PlanRow {
     pub why: String,
     pub tier: MatchTier,
     pub dup: bool,
+    /// R3 plan-time dedup reason (pyw 2.2.63 `_plan_dup_scan`): "already in
+    /// library — <folder> · <kind> · <file>" naming the first folder in scan
+    /// order that carries the name. "" when the row is not a dup. The dup
+    /// chip's hover and the plan bar's dup pill read it.
+    pub skip_why: String,
     /// The row is a gate address (sc-gate-dl lane): the from badge still
     /// reads SoundCloud, the fate token says "gate", and the run delivers
     /// through the fork's CLI instead of yt-dlp.

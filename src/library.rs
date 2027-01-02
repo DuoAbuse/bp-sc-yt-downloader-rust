@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use walkdir::WalkDir;
 
 use crate::clean::{clean_freedl_title, uncensor_fold};
 use crate::identity::fold_identity;
@@ -334,7 +335,11 @@ pub fn already_on_disk(
 
 /// Destination-folder knowledge: one stem map per folder, cached for the
 /// session (pyw caches `stems` per render; the matcher caches per worker).
+///
+/// R3 note: the plan's dup probe moved to the name index above; this
+/// stack stays for the download phase's per-row on-disk skip check (R4).
 #[derive(Default)]
+#[allow(dead_code)]
 pub struct Library {
     cache: HashMap<PathBuf, BTreeMap<String, String>>,
 }
@@ -342,6 +347,7 @@ pub struct Library {
 impl Library {
     /// Normalized stems of the audio files in a folder, scanned once and
     /// cached.
+    #[allow(dead_code)]
     pub fn stems(&mut self, folder: &Path) -> &BTreeMap<String, String> {
         if !self.cache.contains_key(folder) {
             let s = folder_stems(folder);
@@ -353,9 +359,234 @@ impl Library {
     /// Does this title already sit in the destination folder? (The plan's
     /// dup probe: one [`disk_match`] per row, dur_tol 10.0 like pyw's
     /// `_plan_dup`.)
+    #[allow(dead_code)]
     pub fn already_on_disk(&mut self, folder: &Path, title: &str, dur: Option<f64>) -> bool {
         let stems = self.stems(folder).clone();
         already_on_disk(&stems, title, dur, folder, 10.0)
+    }
+}
+
+// --------------------------------------------------------------------------
+// R3: the plan-time library scan (pyw 2.2.63 `_library_scan` +
+// `_plan_dup_scan`)
+// --------------------------------------------------------------------------
+
+/// pyw `_LIBRARY_EXTS` — the six extensions the library scan indexes. The
+/// wider [`AUDIO_EXTS`] set stays the on-disk skip probe's; the plan-time
+/// dedup answers the pyw list.
+pub const LIBRARY_EXTS: [&str; 6] = ["mp3", "m4a", "flac", "wav", "ogg", "opus"];
+
+/// One library hit's origin: which folder answered, the file kind, the
+/// file name. The skip reason names all three.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryHit {
+    pub folder: PathBuf,
+    pub kind: String,
+    pub fname: String,
+}
+
+/// The name index: folded key → every file carrying that name, in walk
+/// order. pyw 2.2.63 dropped the duration from the dedup key — the flat
+/// `artist|title|dur` key showed a 4.09% mismatch across 4708 real rows
+/// (same name, differing tag durations: re-rips, different masters); the
+/// name-only key answers those rows.
+#[derive(Default)]
+pub struct LibraryScan {
+    pub name_index: HashMap<String, Vec<LibraryHit>>,
+}
+
+/// pyw `_scan_subtree` over every folder: walk, keep the six extensions,
+/// split `artist - title` out of the stem (FIRST " - "), and index the
+/// title part + the full stem + the bracket-stripped core under the folded
+/// [`norm_stem`] key. A row titled "Bassface" finds
+/// "Sant - Bassface (Original Mix).flac" through the core key; a row
+/// carrying the mix name finds it through the title-part key.
+pub fn scan_library(folders: &[PathBuf]) -> LibraryScan {
+    let mut idx: HashMap<String, Vec<LibraryHit>> = HashMap::new();
+    for folder in folders {
+        for hit in WalkDir::new(folder)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| e.file_type().is_dir() || is_library_ext(e))
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file() && is_library_ext(e))
+        {
+            let path = hit.path();
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let kind = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            let fname = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let rec = LibraryHit {
+                folder: folder.to_path_buf(),
+                kind,
+                fname,
+            };
+            // pyw's split: the FIRST " - " separates artist from title; a
+            // stem without one is the title itself.
+            let title_part = stem.split_once(" - ").map(|(_, t)| t).unwrap_or(stem);
+            let mut keys: Vec<String> = Vec::new();
+            for k in [title_part, stem] {
+                let n = norm_stem(k);
+                if !n.is_empty() && !keys.contains(&n) {
+                    keys.push(n);
+                }
+            }
+            let c = norm_stem(&core_title(title_part));
+            if !c.is_empty() && !keys.contains(&c) {
+                keys.push(c);
+            }
+            for k in keys {
+                idx.entry(k).or_default().push(rec.clone());
+            }
+        }
+    }
+    LibraryScan { name_index: idx }
+}
+
+fn is_library_ext(e: &walkdir::DirEntry) -> bool {
+    let ext = e
+        .path()
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    LIBRARY_EXTS.iter().any(|x| x.eq_ignore_ascii_case(ext))
+}
+
+impl LibraryScan {
+    /// R3 plan-time dedup (pyw 2.2.63 `_plan_dup_scan`): the FIRST folder
+    /// in order that answers with a hit wins; within a folder the first
+    /// inserted file wins. Returns the hit (folder + kind + file name) or
+    /// `None` when nothing in the library carries this name.
+    ///
+    /// Duration is NOT part of the match — pyw's flat duration key produced
+    /// the 4.09% mismatch; the name index drops it.
+    pub fn plan_dup_scan(&self, folders: &[PathBuf], title: &str) -> Option<LibraryHit> {
+        let t = title.trim();
+        if t.is_empty() {
+            return None;
+        }
+        // Row-side keys mirror the file side exactly: the title part
+        // after the first " - ", the full title, and the bracket-stripped
+        // core of the title part. "Sant - Bassface" finds a file indexed
+        // as "Sant - Bassface (Original Mix)" through the shared core
+        // key; a full-title row finds it through the title-part key.
+        let title_part = t.split_once(" - ").map(|(_, t)| t).unwrap_or(t);
+        let mut keys: Vec<String> = Vec::new();
+        for k in [title_part, t] {
+            let n = norm_stem(k);
+            if !n.is_empty() && !keys.contains(&n) {
+                keys.push(n);
+            }
+        }
+        let c = norm_stem(&core_title(title_part));
+        if !c.is_empty() && !keys.contains(&c) {
+            keys.push(c);
+        }
+        for folder in folders {
+            for k in &keys {
+                if let Some(hits) = self.name_index.get(k)
+                    && let Some(h) = hits.iter().find(|h| &h.folder == folder)
+                {
+                    return Some(h.clone());
+                }
+            }
+        }
+        None
+    }
+}
+
+// --------------------------------------------------------------------------
+// R3 scan tests
+// --------------------------------------------------------------------------
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bpdl_lib_scan_{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn scan_indexes_title_part_full_stem_and_core() {
+        let dir = tmp("keys");
+        std::fs::write(dir.join("Sant - Bassface (Original Mix).flac"), b"x").unwrap();
+        std::fs::write(dir.join("Bare Title.mp3"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap(); // not audio
+        let lib = scan_library(&[dir.clone()]);
+        // title part of the dash file
+        assert!(lib.name_index.contains_key(&norm_stem("Bassface (Original Mix)")));
+        // the full stem too
+        assert!(lib.name_index.contains_key(&norm_stem("Sant - Bassface (Original Mix)")));
+        // the bracket-stripped core: a bare "Bassface" row finds it
+        assert!(lib.name_index.contains_key(&norm_stem("Bassface")));
+        // a stem without a dash is its own title
+        assert!(lib.name_index.contains_key(&norm_stem("Bare Title")));
+        // the txt file indexed nothing
+        assert!(lib.name_index.len() <= 6);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dup_scan_first_folder_wins() {
+        let a = tmp("first_a");
+        let b = tmp("first_b");
+        std::fs::write(a.join("Sant - Bassface (Original Mix).flac"), b"x").unwrap();
+        std::fs::write(b.join("Sant - Bassface (Original Mix).m4a"), b"x").unwrap();
+        let lib = scan_library(&[a.clone(), b.clone()]);
+        let hit = lib.plan_dup_scan(&[a.clone(), b.clone()], "Sant - Bassface").unwrap();
+        assert_eq!(hit.folder, a);
+        assert_eq!(hit.kind, "flac");
+        assert_eq!(hit.fname, "Sant - Bassface (Original Mix).flac");
+        // reversed order: b answers now
+        let hit2 = lib.plan_dup_scan(&[b.clone(), a.clone()], "Sant - Bassface").unwrap();
+        assert_eq!(hit2.folder, b);
+        assert_eq!(hit2.kind, "m4a");
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn dup_scan_core_and_folder_scoped_misses() {
+        let dir = tmp("miss");
+        let other = tmp("miss_other");
+        std::fs::write(dir.join("Sant - Bassface (Original Mix).flac"), b"x").unwrap();
+        std::fs::write(other.join("other track.flac"), b"x").unwrap();
+        let lib = scan_library(&[dir.clone(), other.clone()]);
+        // no hit at all
+        assert!(lib.plan_dup_scan(&[dir.clone()], "Nothing Here").is_none());
+        // hit exists but not in the given folder list
+        assert!(lib.plan_dup_scan(&[other.clone()], "Sant - Bassface").is_none());
+        // empty title never matches
+        assert!(lib.plan_dup_scan(&[dir.clone()], "   ").is_none());
+        // core match: bare "Bassface" finds the mix-named file
+        let hit = lib.plan_dup_scan(&[dir.clone()], "Bassface").unwrap();
+        assert_eq!(hit.kind, "flac");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn dup_scan_subfolder_hits() {
+        let dir = tmp("sub");
+        let sub = dir.join("Hard Techno Pack");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("sant - bassface.flac"), b"x").unwrap();
+        let lib = scan_library(&[dir.clone()]);
+        let hit = lib.plan_dup_scan(&[dir.clone()], "Sant - Bassface").unwrap();
+        assert_eq!(hit.folder, dir);
+        assert_eq!(hit.fname, "sant - bassface.flac");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 use crate::bp_client::{self, BpCache};
 use crate::config::Config;
 use crate::links::{LinkKind, ParsedLink};
+use crate::library::{self, LibraryHit};
 use crate::model::ScEntry;
 use crate::plan::{self, Plan};
 use crate::routing::{self, Policy, Quota, Routed};
@@ -586,6 +587,33 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
     let pins = plan::load_pins(&plan::pins_path());
     let routed = plan::merge_routed(routed, &known, &pins);
 
+    // ---- R3: plan-time library dedup (pyw 2.2.63 `_library_scan` +
+    // `_plan_dup_scan`): one walk of the playlist folders + save-to +
+    // C:\Music builds the name index; every row's title is answered
+    // against it, the first folder in order winning. The skip reason
+    // names folder + kind + file; the plan bar's dup pill and the row
+    // chip hover read it.
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for r in &routed {
+        let p = PathBuf::from(&r.entry.sub);
+        if !folders.contains(&p) {
+            folders.push(p);
+        }
+    }
+    let save_to = PathBuf::from(&cfg.save_to);
+    if !folders.contains(&save_to) {
+        folders.push(save_to);
+    }
+    let music = PathBuf::from(r"C:\Music");
+    if !folders.contains(&music) {
+        folders.push(music);
+    }
+    let lib_scan = library::scan_library(&folders);
+    let dup_hits: Vec<Option<LibraryHit>> = routed
+        .iter()
+        .map(|r| lib_scan.plan_dup_scan(&folders, &r.entry.title))
+        .collect();
+
     // ---- lanes for the doc (pyw resolved clients once and passed them;
     // the search re-resolves per entry, so this second resolve only feeds
     // the document's lanes block)
@@ -596,9 +624,8 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
         "notes": lanes.notes.iter().map(|(k, v)| json!({"lane": k, "note": v})).collect::<Vec<_>>(),
     });
 
-    // ---- plan + document
-    let folder = Path::new(&cfg.save_to);
-    let plan = Plan::build(&routed, cfg, folder, lanes_json, searched, &quota);
+    // ---- plan + document (R3: the dup verdicts ride in from the scan)
+    let plan = Plan::build(&routed, cfg, lanes_json, searched, &quota, &dup_hits);
     if let Err(e) = plan.dump_doc() {
         events.push(("warn".into(), format!("plan doc: {e}")));
     }
@@ -611,10 +638,16 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
     } else {
         String::new()
     };
+    let dup_n = dup_hits.iter().filter(|h| h.is_some()).count();
+    let dup_bit = if dup_n > 0 {
+        format!("\u{00b7} dup {dup_n}")
+    } else {
+        String::new()
+    };
     events.push((
         "ok".into(),
         format!(
-            "[plan] {} rows routed - BP {bp} \u{00b7} {gate_bit}SC {} \u{00b7} YT {} \u{00b7} weak {} pending",
+            "[plan] {} rows routed - BP {bp} \u{00b7} {gate_bit}SC {} \u{00b7} YT {} \u{00b7} weak {} pending{dup_bit}",
             routed.len(),
             s.sc,
             s.sc_yt_expected,

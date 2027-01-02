@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::clean::{clean_freedl_title, uncensor_title};
 use crate::config::Config;
 use crate::gate::{Gates, RowInfo};
-use crate::library::Library;
+use crate::library::LibraryHit;
 use crate::model::{MatchTier, PlanRow, Platform, Row, ScEntry};
 use crate::routing::{self, Policy, Quota, Routed, Source};
 
@@ -118,8 +118,9 @@ pub fn source_label(src: &str) -> String {
 }
 
 /// `conf` — the row's accepted state (BP rows and pending weak default
-/// true, 2.2.69); `is_dup` — the folder probe answered.
-pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
+/// true, 2.2.69); `is_dup` — the R3 library scan answered; `skip_why` —
+/// the scan's reason (folder · kind · file), "" when the row is not a dup.
+pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool, skip_why: &str) -> PlanRow {
     // 2.2.69: rejected match → SC fallback - pyw rewrites the row's source
     // to "SC" before the badge, weak, pair and quota reads, so every
     // downstream gate sees the delivering platform, not the routed one.
@@ -370,6 +371,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         why,
         tier: tier_of(r.tier),
         dup: is_dup,
+        skip_why: skip_why.to_string(),
         gate: r.source.is_gate(),
         gate_provider: r.entry.gate.clone(),
         sc_sub,
@@ -508,8 +510,9 @@ fn entry_json(e: &ScEntry) -> Value {
     })
 }
 
-/// One pyw row dict for the document.
-fn row_json(r: &Routed) -> Value {
+/// One pyw row dict for the document, plus the R3 dup fields: the scan's
+/// verdict and its reason (folder · kind · file).
+fn row_json(r: &Routed, hit: Option<&LibraryHit>) -> Value {
     json!({
         "idx": r.idx,
         "entry": entry_json(&r.entry),
@@ -527,6 +530,17 @@ fn row_json(r: &Routed) -> Value {
         "pending_confirm": r.pending_confirm,
         "sc_yt_expected": r.sc_yt_expected,
         "strict": r.strict,
+        "dup": hit.is_some(),
+        "skip_why": hit
+            .map(|h| {
+                format!(
+                    "already in library \u{2014} {} \u{00b7} {} \u{00b7} {}",
+                    h.folder.display(),
+                    h.kind,
+                    h.fname
+                )
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -568,6 +582,7 @@ impl PlanDoc {
         lanes: Value,
         searched: usize,
         quota_after: &Quota,
+        dup_hits: &[Option<LibraryHit>],
     ) -> Self {
         let s = routing::summarize(routed);
         Self {
@@ -588,10 +603,15 @@ impl PlanDoc {
                 "skipped": s.skipped,
                 "weak_pending": s.weak_pending,
                 "wait": s.wait,
+                "dup": dup_hits.iter().filter(|h| h.is_some()).count(),
                 "quota_used_after": quota_json(quota_after),
             }),
             spread: routing::spread_lines(routed),
-            rows: routed.iter().map(row_json).collect(),
+            rows: routed
+                .iter()
+                .enumerate()
+                .map(|(i, r)| row_json(r, dup_hits.get(i).and_then(|h| h.as_ref())))
+                .collect(),
         }
     }
 
@@ -654,18 +674,22 @@ impl Plan {
 
     /// Real plan: routed rows → table rows + document.
     ///
-    /// * `folder` — the destination for the dup probe (pyw `_plan_dup`:
-    ///   entry sub when present, else the cfg folder; phase 2 is flat).
     /// * `lanes` — meta["lanes"] from the matcher (stream/pro availability).
     /// * `searched` — how many entries ran the BP search.
     /// * `quota_after` — quota spent by the routing pass.
+    /// * `dup_hits` — R3: the plan-time library scan's per-row answer (pyw
+    ///   2.2.63 `_plan_dup_scan`): the first folder in scan order carrying
+    ///   the name, or None. The row's dup flag + skip reason read it; the
+    ///   2.3.0 per-row folder-stem probe is gone — the scan answers every
+    ///   folder at once, name-only like pyw's 2.2.63 index (the flat
+    ///   duration key's 4.09% mismatch across 4708 rows is why).
     pub fn build(
         routed: &[Routed],
         cfg: &Config,
-        folder: &Path,
         lanes: Value,
         searched: usize,
         quota_after: &Quota,
+        dup_hits: &[Option<LibraryHit>],
     ) -> Self {
         let pol = Policy::from_cfg(cfg);
         // 2.2.69: any row with a Beatport match is decidable, so BP rows
@@ -679,25 +703,25 @@ impl Plan {
                     || r.source.is_gate()
             })
             .collect();
-        // 2.3.0: one folder-stem pass per plan, shared by every row's dup
-        // probe (pyw caches stems per sub; phase 2 has one folder).
-        let mut lib = Library::default();
-        let dup: Vec<bool> = routed
-            .iter()
-            .map(|r| {
-                let title = r.entry.title.trim();
-                if title.is_empty() || !folder.is_dir() {
-                    return false;
-                }
-                lib.already_on_disk(folder, title, r.entry.duration)
-            })
-            .collect();
         let rows = routed
             .iter()
             .enumerate()
-            .map(|(i, r)| plan_row(i, r, conf[i], dup[i]))
+            .map(|(i, r)| {
+                let hit = dup_hits.get(i).and_then(|h| h.as_ref());
+                let skip_why = hit
+                    .map(|h| {
+                        format!(
+                            "already in library \u{2014} {} \u{00b7} {} \u{00b7} {}",
+                            h.folder.display(),
+                            h.kind,
+                            h.fname
+                        )
+                    })
+                    .unwrap_or_default();
+                plan_row(i, r, conf[i], hit.is_some(), &skip_why)
+            })
             .collect();
-        let doc = PlanDoc::new(routed, &pol, lanes, searched, quota_after);
+        let doc = PlanDoc::new(routed, &pol, lanes, searched, quota_after, dup_hits);
         Self { rows, doc: Some(doc), conf }
     }
 
@@ -942,10 +966,10 @@ pub fn merge_routed(
                 apply_known(&mut r, pin);
                 return r;
             }
-            if r.tier == Some(MatchTier::None) {
-                if let Some(k) = known.get(url) {
-                    apply_known(&mut r, k);
-                }
+            if r.tier == Some(MatchTier::None)
+                && let Some(k) = known.get(url)
+            {
+                apply_known(&mut r, k);
             }
             r
         })
@@ -1010,7 +1034,7 @@ mod tests {
     #[test]
     fn plan_row_bp_pair_and_quota() {
         let r = routed_basic();
-        let p = plan_row(0, &r, true, false);
+        let p = plan_row(0, &r, true, false, "");
         assert_eq!(p.idx, 1);
         assert_eq!(p.from, Platform::Beatport);
         assert_eq!(p.before, "Sant - Bassface (Original Mix)");
@@ -1029,7 +1053,7 @@ mod tests {
         let mut r = routed_basic();
         r.tier = Some(MatchTier::Weak);
         r.source = Source::BpFlac;
-        let p = plan_row(0, &r, false, false); // rejected → conf false
+        let p = plan_row(0, &r, false, false, ""); // rejected → conf false
         assert_eq!(p.from, Platform::SoundCloud); // SC fallback badge
         assert_eq!(p.quota, "F \u{2192} SC");
         assert_eq!(p.fate, "weak \u{2192} SC");
@@ -1046,7 +1070,7 @@ mod tests {
         r.tier = None;
         r.chosen = None;
         r.sc_yt_expected = true;
-        let p = plan_row(0, &r, false, false);
+        let p = plan_row(0, &r, false, false, "");
         assert_eq!(p.from, Platform::YouTube); // delivery: YT despite the SC entry
         assert_eq!(p.quota, "F \u{2192} YT");
 
@@ -1057,21 +1081,21 @@ mod tests {
         r2.chosen = None;
         r2.sc_yt_expected = true;
         r2.entry.url = "https://youtu.be/abc123".into();
-        let p2 = plan_row(0, &r2, true, false);
+        let p2 = plan_row(0, &r2, true, false, "");
         assert_eq!(p2.from, Platform::YouTube);
         assert_eq!(p2.entry_plat, Platform::YouTube);
 
         // The compare bar's left card labels the upload, not the delivery:
         // a SC-playlist row that matched a BP variant is still a SoundCloud
         // entry even though the from badge (the delivery) reads BP.
-        let p0 = plan_row(0, &routed_basic(), true, false);
+        let p0 = plan_row(0, &routed_basic(), true, false, "");
         assert_eq!(p0.from, Platform::Beatport);
         assert_eq!(p0.entry_plat, Platform::SoundCloud);
 
         // A pasted Beatport link: the entry is Beatport too.
         let mut r3 = routed_basic();
         r3.entry.url = "https://beatport.com/track/x/1".into();
-        let p3 = plan_row(0, &r3, true, false);
+        let p3 = plan_row(0, &r3, true, false, "");
         assert_eq!(p3.entry_plat, Platform::Beatport);
     }
 
@@ -1091,14 +1115,14 @@ mod tests {
     fn bp_source_carries_the_variant_provider() {
         let mut r = routed_basic();
         r.chosen.as_mut().unwrap().source = "tidal".into();
-        let p = plan_row(0, &r, true, false);
+        let p = plan_row(0, &r, true, false, "");
         assert_eq!(p.bp_source, "tidal");
         assert!(!p.bp_title.is_empty());
 
         // no candidate: no provider to label.
         let mut r2 = routed_basic();
         r2.chosen = None;
-        let p2 = plan_row(0, &r2, false, false);
+        let p2 = plan_row(0, &r2, false, false, "");
         assert_eq!(p2.bp_source, "");
     }
 
@@ -1107,7 +1131,7 @@ mod tests {
         // clean BP match: the compare card's lines come from the routed
         // entry and the chosen variant; nothing pending, no buttons.
         let r = routed_basic();
-        let p = plan_row(0, &r, true, false);
+        let p = plan_row(0, &r, true, false, "");
         assert_eq!(p.sc_sub, "Sant \u{00b7} 4:02");
         assert_eq!(p.bp_title, "Bassface \u{2014} Original Mix");
         assert_eq!(p.bp_sub1, "Sant");
@@ -1118,14 +1142,14 @@ mod tests {
         let mut r2 = routed_basic();
         r2.tier = Some(MatchTier::Weak);
         r2.pending_confirm = true;
-        let p2 = plan_row(0, &r2, true, false);
+        let p2 = plan_row(0, &r2, true, false, "");
         assert!(p2.weak_pending);
         assert!(!p2.bp_title.is_empty());
 
         // rejected weak → SC as-is: no BP card, no buttons.
         let mut r3 = routed_basic();
         r3.tier = Some(MatchTier::Weak);
-        let p3 = plan_row(0, &r3, false, false);
+        let p3 = plan_row(0, &r3, false, false, "");
         assert!(p3.bp_title.is_empty());
         assert!(!p3.weak_pending);
     }
@@ -1137,7 +1161,7 @@ mod tests {
         r.source = Source::Sc;
         r.tier = None;
         r.format = "best".into();
-        let p = plan_row(0, &r, true, false);
+        let p = plan_row(0, &r, true, false, "");
         assert_eq!(p.from, Platform::SoundCloud);
         assert_eq!(p.from, Platform::SoundCloud);
         assert_eq!(p.fmt, "MP3");
@@ -1150,10 +1174,19 @@ mod tests {
     #[test]
     fn plan_row_dup_chip() {
         let r = routed_basic();
-        let p = plan_row(0, &r, true, true);
+        let p = plan_row(
+            0,
+            &r,
+            true,
+            true,
+            "already in library \u{2014} C:\\Music \u{00b7} flac \u{00b7} Sant - Bassface.flac",
+        );
         assert!(p.dup);
         assert_eq!(p.after_ask.as_deref(), Some("dup"));
         assert!(p.fate.contains("duplicate"));
+        // R3: the reason rides the row - chip hover + pill read it
+        assert!(p.skip_why.contains("C:\\Music"));
+        assert!(p.skip_why.ends_with("Sant - Bassface.flac"));
     }
 
     #[test]
@@ -1167,6 +1200,7 @@ mod tests {
             json!({"stream": null, "pro": "ok"}),
             1,
             &Quota { flac: 1, aac: 0 },
+            &[],
         );
         let v = doc.to_json();
         assert_eq!(v["engine_version"], "0.1.0");
@@ -1192,7 +1226,7 @@ mod tests {
         r.format = "original".into();
         r.tier = None;
         r.reason = "gated droploud page \u{2192} gate-dl".into();
-        let p = plan_row(0, &r, true, false);
+        let p = plan_row(0, &r, true, false, "");
         assert!(p.gate);
         assert_eq!(p.gate_provider.as_deref(), Some("droploud"));
         assert_eq!(p.from, Platform::SoundCloud);
@@ -1204,10 +1238,10 @@ mod tests {
         let plan = Plan::build(
             &[r],
             &Config::default(),
-            Path::new("Z:\\nope"),
             json!({}),
             0,
             &Quota::default(),
+            &[],
         );
         assert_eq!(plan.conf, vec![true]);
         let (bp, sc, yt, gate, weak, dup) = plan.counts();
@@ -1218,11 +1252,34 @@ mod tests {
     fn plan_build_counts() {
         let cfg = Config::default();
         let rows = vec![routed_basic()];
-        let plan = Plan::build(&rows, &cfg, Path::new("Z:\\nope"), json!({}), 1, &Quota::default());
+        let plan = Plan::build(&rows, &cfg, json!({}), 1, &Quota::default(), &[]);
         let (bp, sc, yt, gate, weak, dup) = plan.counts();
         assert_eq!((bp, sc, yt, gate, weak, dup), (1, 0, 0, 0, 0, 0));
         assert_eq!(plan.conf, vec![true]);
         assert!(plan.doc.is_some());
+    }
+
+    #[test]
+    fn plan_build_r3_dup_reason() {
+        let cfg = Config::default();
+        let rows = vec![routed_basic()];
+        let hits = vec![Some(LibraryHit {
+            folder: PathBuf::from("C:\\Music"),
+            kind: "flac".into(),
+            fname: "Sant - Bassface (Original Mix).flac".into(),
+        })];
+        let plan = Plan::build(&rows, &cfg, json!({}), 1, &Quota::default(), &hits);
+        let (_, _, _, _, _, dup) = plan.counts();
+        assert_eq!(dup, 1);
+        assert!(plan.rows[0].skip_why.contains("C:\\Music"));
+        assert!(plan.rows[0].skip_why.contains("Sant - Bassface (Original Mix).flac"));
+        let v = plan.doc.as_ref().expect("doc").to_json();
+        assert_eq!(v["summary"]["dup"], 1);
+        assert_eq!(v["rows"][0]["dup"], true);
+        assert!(v["rows"][0]["skip_why"]
+            .as_str()
+            .unwrap()
+            .contains("Sant"));
     }
 
     // -------------------------------------------------- R2 plan persistence

@@ -17,6 +17,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 unicode-normalization = "0.1"
 lofty = "0.22"
 rfd = "0.15"
+walkdir = "2"
 
 [profile.release]
 strip = true
