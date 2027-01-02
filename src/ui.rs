@@ -2054,7 +2054,33 @@ impl App {
         });
 
         Self::group(ui, pal, "DESTINATION", |ui, pal| {
-            Self::field(ui, pal, "save to", &mut self.save_to, r"C:\Music");
+            ui.label(RichText::new("save to").size(10.5).color(pal.text3).monospace());
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    Vec2::new(ui.available_width() - 34.0, 24.0),
+                    egui::TextEdit::singleline(&mut self.save_to)
+                        .hint_text(r"C:\Music".to_string())
+                        .font(FontId::new(11.0, FontFamily::Name("__jbmono".into()))),
+                );
+                // pyw's folder browse: native pick-folder, starting where
+                // the field already points when that is a real directory.
+                if ui
+                    .add_sized(
+                        Vec2::new(28.0, 24.0),
+                        egui::Button::new(RichText::new("\u{2026}").size(13.0).monospace()),
+                    )
+                    .clicked()
+                {
+                    let mut d = rfd::FileDialog::new();
+                    if std::path::Path::new(&self.save_to).is_dir() {
+                        d = d.set_directory(self.save_to.as_str());
+                    }
+                    if let Some(p) = d.pick_folder() {
+                        self.save_to = p.to_string_lossy().into_owned();
+                    }
+                }
+            });
+            ui.add_space(5.0);
             Self::cb(ui, pal, "subfolder per playlist", &mut self.folder);
         });
 

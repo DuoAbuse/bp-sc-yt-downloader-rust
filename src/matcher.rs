@@ -4,12 +4,17 @@
 //! extraction for every URL, `router_entry_for` resolving the SC rows
 //! through api-v2 (oEmbed fallback), then `source_router.plan_rows`
 //! (search + gate + route per entry). The rewrite keeps the same shape
-//! with the cheaper resolver where one exists:
+//! (phase 3c restored the flat-extract step for every URL):
 //!
-//! * SoundCloud link → [`ScClient::track_meta`] (api-v2 resolve with the
-//!   oEmbed fallback — the pyw's `sc_track_meta` + publisher-metadata path).
-//! * Beatport / YouTube link → `yt-dlp -J` for the title + duration (the
-//!   pyw's flat-extract step; the SC links never needed it).
+//! * Every link → `yt-dlp --flat-playlist -J`; N>1 entries means a
+//!   playlist: each entry becomes its own routed row stamped with the
+//!   playlist's sub-folder + archive.txt (pyw `_plan_worker` L7918-7935).
+//! * SoundCloud entry → [`ScClient::track_meta`] (api-v2 resolve with the
+//!   oEmbed fallback — the pyw's `sc_track_meta` + publisher-metadata
+//!   path); the flat title survives a resolve miss.
+//! * Beatport / YouTube entry → the flat title drives the search; a
+//!   standalone link resolves through `yt-dlp -J` when the flat pass
+//!   yielded nothing.
 //!
 //! Then per entry: [`bp_client::match_entry`] (search + gate, lane order
 //! per §5.1, bare-title retry, cache) and [`routing::route_one`] (tier →
@@ -22,6 +27,7 @@
 //! auto_weak flag like the pyw's F4 path), no downloads, no archive
 //! writes — the dup probe reads the folder only.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -97,6 +103,30 @@ fn holds_cookies_sqlite(root: &Path) -> bool {
     })
 }
 
+/// pyw build_options cookie trio (L2086-2101): cookie file first, else
+/// --cookies-from-browser (Zen has no yt-dlp browser name - route to the
+/// Gecko extractor with the profile root, pyw L1048/L5945).
+fn cookie_args(cfg: &Config) -> Vec<String> {
+    let ck_file = cfg.cookie_file.trim();
+    if !ck_file.is_empty() && Path::new(ck_file).is_file() {
+        return vec!["--cookies".into(), ck_file.to_string()];
+    }
+    match cfg.cookie_source.as_str() {
+        "zen" => zen_profile_root()
+            .map(|root| {
+                vec![
+                    "--cookies-from-browser".to_string(),
+                    format!("firefox:{}", root.display()),
+                ]
+            })
+            .unwrap_or_default(),
+        "firefox" | "chrome" | "edge" => {
+            vec!["--cookies-from-browser".into(), cfg.cookie_source.clone()]
+        }
+        _ => Vec::new(), // "file" with no usable cookie_file, or unset
+    }
+}
+
 /// `yt-dlp -J URL` → (title, duration seconds, id). Never errors: a dead
 /// extractor, a missing binary or unparseable output all yield ("", None,
 /// "") and the caller routes the entry titleless (the pyw's no-title path).
@@ -106,27 +136,7 @@ fn ytdlp_meta(exe: &Path, url: &str, cfg: &Config) -> (String, Option<f64>, Stri
     // build_options - cookies included (L2086-2101). A bare -J gets the
     // Beatport WAF's 403 (measured 2027-01-01: every BP track page).
     let mut args: Vec<String> = vec!["-J".into(), "--no-warnings".into()];
-    let ck_file = cfg.cookie_file.trim();
-    if !ck_file.is_empty() && Path::new(ck_file).is_file() {
-        args.push("--cookies".into());
-        args.push(ck_file.to_string());
-    } else {
-        match cfg.cookie_source.as_str() {
-            // pyw: Zen has no yt-dlp browser name - route to the Gecko
-            // extractor with the profile root (pyw L1048/L5945).
-            "zen" => {
-                if let Some(root) = zen_profile_root() {
-                    args.push("--cookies-from-browser".into());
-                    args.push(format!("firefox:{}", root.display()));
-                }
-            }
-            "firefox" | "chrome" | "edge" => {
-                args.push("--cookies-from-browser".into());
-                args.push(cfg.cookie_source.clone());
-            }
-            _ => {} // "file" with no usable cookie_file, or unset
-        }
-    }
+    args.extend(cookie_args(cfg));
     args.push(url.to_string());
     let out = match Command::new(exe).args(&args).output() {
         Ok(o) => o,
@@ -147,6 +157,181 @@ fn ytdlp_meta(exe: &Path, url: &str, cfg: &Config) -> (String, Option<f64>, Stri
     let dur = v.get("duration").and_then(|d| d.as_f64()).filter(|d| *d > 0.0);
     let id = v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
     (title, dur, id)
+}
+
+// --------------------------------------------------------------------------
+// flat extraction (pyw _extract_plan_entries L7975-7983)
+// --------------------------------------------------------------------------
+
+/// One flat entry (pyw `Downloader._entries_for` L1701-1706): the url plus
+/// whatever the extractor handed over - no duration in pyw's port, kept
+/// here because yt-dlp's flat JSON does carry one when it has it.
+#[derive(Clone, Debug)]
+struct FlatEntry {
+    url: String,
+    title: Option<String>,
+    duration: Option<f64>,
+    id: Option<String>,
+}
+
+/// A flat-extract result: the playlist title (None for a standalone URL,
+/// which pyw's `extract_flat="in_playlist"` fully extracts - no entries
+/// key - and which falls through to the per-kind resolve) + the entries.
+struct Flat {
+    title: Option<String>,
+    entries: Vec<FlatEntry>,
+}
+
+/// `yt-dlp --flat-playlist -J URL` (pyw opts["extract_flat"] =
+/// "in_playlist", L7981). Playlists yield their entries; a single track
+/// yields None (the no-entries JSON falls through to the per-kind resolve
+/// below); a dead extractor or unparseable output yields None too - the
+/// caller routes the link as-is. Pure parse split off for tests.
+fn flat_extract(exe: &Path, url: &str, cfg: &Config) -> Option<Flat> {
+    let mut args: Vec<String> =
+        vec!["-J".into(), "--flat-playlist".into(), "--no-warnings".into()];
+    args.extend(cookie_args(cfg));
+    args.push(url.to_string());
+    let out = Command::new(exe).args(&args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    parse_flat(&v)
+}
+
+fn parse_flat(v: &Value) -> Option<Flat> {
+    let arr = v.get("entries").and_then(|e| e.as_array())?;
+    let mut entries = Vec::new();
+    for e in arr {
+        // pyw L1705: `if e and e.get("url")` - url-less entries drop.
+        let Some(url) = e.get("url").and_then(|u| u.as_str()) else {
+            continue;
+        };
+        if url.trim().is_empty() {
+            continue;
+        }
+        entries.push(FlatEntry {
+            url: url.to_string(),
+            title: e
+                .get("title")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            duration: e
+                .get("duration")
+                .and_then(|d| d.as_f64())
+                .filter(|d| *d > 0.0),
+            id: e
+                .get("id")
+                .and_then(|i| i.as_str())
+                .map(str::to_string),
+        });
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    Some(Flat {
+        title: v
+            .get("title")
+            .and_then(|t| t.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        entries,
+    })
+}
+
+// --------------------------------------------------------------------------
+// playlist folder naming (pyw _playlist_folder_name L7990-8033)
+// --------------------------------------------------------------------------
+
+/// pyw `safe_folder_name` (L12364-12366): Windows-illegal chars out, edge
+/// spaces/dots trimmed, empty → "Playlist".
+fn safe_folder_name(s: &str) -> String {
+    let kept: String = s
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        .collect();
+    let trimmed = kept.trim_matches(|c| c == ' ' || c == '.');
+    if trimmed.is_empty() {
+        "Playlist".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// pyw `sc_set_slug` (L2637-2646): the last path segment, query/fragment
+/// and trailing slash stripped - the folder-name fallback when the set
+/// title is missing (oEmbed failure in pyw; no title in the flat JSON here).
+fn url_slug(url: &str) -> String {
+    let clean = url.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    clean.rsplit('/').next().unwrap_or("").trim().to_string()
+}
+
+/// pyw dupes in `_playlist_folder_name` (L8012-8015): "name (2)",
+/// "name (3)"... until unique within the batch.
+fn unique_folder(base: &str, used: &mut BTreeSet<String>) -> String {
+    let mut name = base.to_string();
+    let mut n = 2u32;
+    while used.contains(&name.to_lowercase()) {
+        name = format!("{base} ({n})");
+        n += 1;
+    }
+    used.insert(name.to_lowercase());
+    name
+}
+
+/// One flat entry → a router entry (pyw `router_entry_for` L14108-14161):
+/// SC urls enrich through api-v2 and keep the flat title as the resolve-miss
+/// fallback; BP/YT urls carry the flat data as-is (the flat title drives
+/// the BP search, a YouTube entry carries the sc_yt_expected mark).
+fn flat_entry(
+    sc: &ScClient,
+    fe: &FlatEntry,
+    kind: LinkKind,
+    sub: &str,
+    arch: Option<PathBuf>,
+    events: &mut Vec<(String, String)>,
+) -> ScEntry {
+    if fe.url.contains("soundcloud.com") {
+        let mut e = sc_entry(sc, &fe.url);
+        if e.title.is_empty() {
+            // pyw L14128: `if t: ent["title"] = t` - the flat title stays
+            // when the resolve misses; only a doubly title-less entry is
+            // the DRM/unresolvable case.
+            e.title = fe.title.clone().unwrap_or_default();
+            if e.title.is_empty() {
+                e.drm = true;
+                events.push((
+                    "warn".into(),
+                    format!("{} - unresolved (routes as-is)", fe.url),
+                ));
+            } else {
+                events.push(("ok".into(), format!("{} - {}", fe.url, e.title)));
+            }
+        }
+        e.sub = sub.to_string();
+        e.arch = arch;
+        return e;
+    }
+    if fe.title.is_none() {
+        events.push((
+            "warn".into(),
+            format!("{} - no title extracted", fe.url),
+        ));
+    }
+    ScEntry {
+        title: fe.title.clone().unwrap_or_default(),
+        duration: fe.duration,
+        url: fe.url.clone(),
+        id: fe.id.clone(),
+        drm: kind == LinkKind::YouTube,
+        sub: sub.to_string(),
+        arch,
+        ..Default::default()
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -175,8 +360,8 @@ fn sc_entry(sc: &ScClient, url: &str) -> ScEntry {
         // pyw: the yt-dlp flat entry carried the drm flag; here a resolve
         // miss IS the DRM/unresolvable case.
         drm: false, // set by the caller when the title stayed empty
-        // Flat paste: no playlist sub-folder, no per-playlist archive (the
-        // confirm split groups by (sub, arch); both are the pyw defaults).
+        // sub/arch are stamped by the caller (run_batch): the flat
+        // pasted-URL rule or the playlist sub-folder + its archive.
         sub: String::new(),
         arch: None,
     }
@@ -189,26 +374,65 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
     let mut events: Vec<(String, String)> = Vec::new();
     let mut entries: Vec<ScEntry> = Vec::new();
 
-    // ---- tool check (pyw startup_tool_check, narrowed: only when a BP/YT
-    // link needs yt-dlp; SC links resolve through api-v2 alone)
-    let need_yt = links.iter().any(|l| l.kind != LinkKind::SoundCloud);
-    let ytdlp: Option<PathBuf> = if need_yt {
-        let mut log = |m: &str| events.push(("info".into(), m.to_string()));
-        match tools::ensure_ytdlp(&mut log) {
-            Ok(()) => tools::find_ytdlp(),
-            Err(e) => {
-                events.push(("warn".into(), format!("yt-dlp: {e}")));
-                None
-            }
+    // ---- tool check (pyw startup_tool_check + _plan_worker: EVERY url is
+    // flat-extracted, so yt-dlp is wanted for SC links too; a missing
+    // binary just degrades to the per-kind resolve below)
+    let mut log = |m: &str| events.push(("info".into(), m.to_string()));
+    let ytdlp: Option<PathBuf> = match tools::ensure_ytdlp(&mut log) {
+        Ok(()) => tools::find_ytdlp(),
+        Err(e) => {
+            events.push(("warn".into(), format!("yt-dlp: {e}")));
+            None
         }
-    } else {
-        None
     };
 
-    // ---- resolve every link into an entry
+    // ---- resolve every link into entries (pyw `_plan_worker` L7906-7973:
+    // flat-extract every URL; a playlist becomes N entries stamped with
+    // their sub-folder + archive, everything else lands flat in save-to)
     let sc = ScClient::new();
+    let mut used_names: BTreeSet<String> = BTreeSet::new();
     for l in &links {
-        let entry = match l.kind {
+        // pyw: the extractor is the first stop for every URL (L7918-7935).
+        // A playlist is the N>1 result; a single track, a missing yt-dlp
+        // or a failed extract all fall through to the per-kind resolve.
+        let flat = ytdlp
+            .as_deref()
+            .and_then(|exe| flat_extract(exe, &l.url, cfg))
+            .filter(|f| f.entries.len() > 1);
+        if let Some(f) = flat {
+            // pyw `_playlist_folder_name`: set title → slug → "Playlist",
+            // uniquified; save-to sub-folder (subfolder off → flat root).
+            let base = f
+                .title
+                .as_deref()
+                .map(safe_folder_name)
+                .filter(|s| s != "Playlist")
+                .unwrap_or_else(|| safe_folder_name(&url_slug(&l.url)));
+            let sub = if cfg.subfolder_per_playlist {
+                Path::new(&cfg.save_to)
+                    .join(unique_folder(&base, &mut used_names))
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                cfg.save_to.clone()
+            };
+            // pyw L7922: archive.txt inside the playlist's own folder
+            // (skip_seen defaults on - the Rust config pins it).
+            let arch = Some(Path::new(&sub).join("archive.txt"));
+            events.push((
+                "ok".into(),
+                format!("{} - {} tracks -> {}", l.url, f.entries.len(), sub),
+            ));
+            for fe in &f.entries {
+                entries.push(flat_entry(&sc, fe, l.kind, &sub, arch.clone(), &mut events));
+            }
+            continue;
+        }
+        // one entry: pyw's pasted-URL rule (L7929-7931) - save-to root,
+        // archive.txt there.
+        let sub = cfg.save_to.clone();
+        let arch = Some(Path::new(&sub).join("archive.txt"));
+        let mut entry = match l.kind {
             LinkKind::SoundCloud => {
                 let mut e = sc_entry(&sc, &l.url);
                 if e.title.is_empty() {
@@ -243,6 +467,8 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
                     entries.push(ScEntry {
                         url: l.url.clone(),
                         drm: true,
+                        sub,
+                        arch,
                         ..Default::default()
                     });
                     continue;
@@ -266,6 +492,8 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
                 }
             }
         };
+        entry.sub = sub;
+        entry.arch = arch;
         entries.push(entry);
     }
 
@@ -368,6 +596,91 @@ mod tests {
                 "{:03} {:?}  {:?}  | {:?} | {} | tier {:?} | quota {:?} | {}",
                 r.idx, r.from, r.before, r.after, r.fate, r.tier, r.quota, r.why
             );
+        }
+    }
+
+    // -- phase 3c: flat extraction + playlist folder naming --------------
+
+    #[test]
+    fn safe_folder_names() {
+        assert_eq!(safe_folder_name("a/b:c*d?e|f\\g<h>i\"j"), "abcdefghij");
+        assert_eq!(safe_folder_name("  .Technik Alarms.  "), "Technik Alarms");
+        assert_eq!(safe_folder_name("***"), "Playlist");
+        assert_eq!(safe_folder_name(""), "Playlist");
+        assert_eq!(safe_folder_name("test"), "test");
+    }
+
+    #[test]
+    fn slug_and_unique_folders() {
+        assert_eq!(url_slug("https://soundcloud.com/kenzo-meservey/sets/test/"), "test");
+        assert_eq!(url_slug("https://soundcloud.com/a/b?x=1#f"), "b");
+        let mut used = BTreeSet::new();
+        assert_eq!(unique_folder("test", &mut used), "test");
+        assert_eq!(unique_folder("test", &mut used), "test (2)");
+        assert_eq!(unique_folder("test", &mut used), "test (3)");
+        assert_eq!(unique_folder("Test", &mut used), "Test (4)"); // case-blind
+    }
+
+    #[test]
+    fn parse_flat_shapes() {
+        // playlist: entries array + title
+        let v = json!({
+            "title": "test",
+            "entries": [
+                {"url": "https://soundcloud.com/a/b", "id": "1", "title": "B"},
+                {"url": "https://soundcloud.com/a/c"},
+                {"title": "no url - drops"}
+            ]
+        });
+        let f = parse_flat(&v).expect("playlist");
+        assert_eq!(f.title.as_deref(), Some("test"));
+        assert_eq!(f.entries.len(), 2); // url-less entry dropped
+        assert_eq!(f.entries[0].title.as_deref(), Some("B"));
+        assert_eq!(f.entries[1].title, None);
+        // single track: no entries key (extract_flat="in_playlist" leaves
+        // it fully extracted) - falls through to the per-kind resolve
+        assert!(parse_flat(&json!({"title": "x", "url": "https://soundcloud.com/a/b"})).is_none());
+        // entries present but all url-less
+        assert!(parse_flat(&json!({"entries": [{"title": "no url"}]})).is_none());
+    }
+
+    /// Live smoke: a real /sets/ URL through the whole worker - the flat
+    /// extract must yield N>1 entries, every routed row carries the
+    /// playlist sub-folder + archive, and the plan doc dumps. Network +
+    /// yt-dlp; set BPDL_TEST_SET to the playlist URL, run with --ignored.
+    #[test]
+    #[ignore]
+    fn live_playlist_batch() {
+        let Ok(url) = std::env::var("BPDL_TEST_SET") else {
+            eprintln!("set BPDL_TEST_SET=<soundcloud sets url> first");
+            return;
+        };
+        let links = crate::links::parse_urls(&url);
+        assert_eq!(links.len(), 1);
+        let (tx, rx) = mpsc::channel();
+        run_batch(&Config::default(), links, tx);
+        let b = rx.recv().expect("batch");
+        assert!(!b.routed.is_empty());
+        for r in &b.routed {
+            assert!(!r.entry.sub.is_empty(), "playlist row without sub-folder");
+            assert!(
+                r.entry.sub.starts_with(&Config::default().save_to),
+                "sub outside save-to: {}",
+                r.entry.sub
+            );
+            assert_eq!(
+                r.entry.arch.as_deref(),
+                Some(Path::new(&r.entry.sub).join("archive.txt").as_path()),
+                "archive not inside the playlist folder"
+            );
+        }
+        println!("--- events ---");
+        for (tag, msg) in &b.events {
+            println!("[{tag}] {msg}");
+        }
+        println!("--- rows ---");
+        for r in &b.routed {
+            println!("{:?} | {} | sub {}", r.source, r.entry.title, r.entry.sub);
         }
     }
 }
