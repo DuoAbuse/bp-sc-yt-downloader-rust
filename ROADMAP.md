@@ -193,3 +193,4 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
 | Date | Event |
 |---|---|
 | 2027-01-02 | Roadmap written at v0.3.1 (HEAD `157dde5`): phase ledger from git (v0.1.0…v0.3.1), live state (engine provider outage under watcher poll 56/72, the 14:27 run forensics, SC-GATE live), in-flight items (tidal revival watch, Hurt You/WATCH OUT re-run), R1–R6 with acceptance criteria, parked list, repo rules. Docs only, no code. |
+| 2027-01-02 | In-flight probe round (18:58): watcher alive at poll 58/72 (timeout ~20:08); tidal still down - trace shape changed from EMPTY/DISABLED to all four non-BP providers NOT_FOUND, conclusion unchanged (beatport FALLBACK_ACCEPTED). New probe `_probe\check_misroutes.pyw`: both misroute queries return Beatport rows (Samuel Moriero - WATCH OUT = 23288829, Vlace, KSN - Hurt You = 29874833) - engine side of the re-run is healthy; with the unit-pinned v0.2.1 gate rescue, only the GUI re-run itself remains open. |
