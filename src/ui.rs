@@ -1245,11 +1245,14 @@ impl eframe::App for App {
                     }
                     cx += cw;
                 }
-                // ghost status + theme circle close the strip
+                // the ghost closes the left cluster; the theme circle is
+                // the one right-anchored piece - the strip's right pin,
+                // 14 px in from the edge
                 paint_t(ui, x, cy, gt, GHOST_SLOT);
-                x += GHOST_SLOT + 14.0;
-                let theme_rect =
-                    egui::Rect::from_min_size(egui::pos2(x, cy - 13.0), Vec2::splat(26.0));
+                let theme_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.max.x - 40.0, cy - 13.0),
+                    Vec2::splat(26.0),
+                );
                 let resp = ui.interact(theme_rect, ui.make_persistent_id("theme"), egui::Sense::click());
                 ui.painter().circle_filled(theme_rect.center(), 13.0, pal.band);
                 ui.painter().circle_stroke(
