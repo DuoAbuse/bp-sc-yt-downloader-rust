@@ -241,16 +241,17 @@ fn button_pill(ui: &mut Ui, pal: &Pal, x: f32, cy: f32, label: &str, col: Color3
     (w, resp.clicked())
 }
 
-fn table_cols(w: f32) -> [f32; 9] {
+fn table_cols(w: f32) -> [f32; 10] {
     let idx = 34.0;
     let frm = 92.0;
     let dur = 56.0;
     let fmt = 52.0;
     let quota = 112.0;
+    let dl = 44.0;
     let why = (w * 0.24).clamp(170.0, 340.0);
     let x0 = 14.0;
-    let mid = ((w - x0 - idx - frm - dur * 2.0 - fmt - quota - why - 14.0) / 2.0).max(90.0);
-    let mut xs = [0.0f32; 9];
+    let mid = ((w - x0 - idx - frm - dur * 2.0 - fmt - quota - dl - why - 14.0) / 2.0).max(90.0);
+    let mut xs = [0.0f32; 10];
     xs[0] = x0;
     xs[1] = x0 + idx;
     xs[2] = x0 + idx + frm;
@@ -260,6 +261,7 @@ fn table_cols(w: f32) -> [f32; 9] {
     xs[6] = xs[5] + dur;
     xs[7] = xs[6] + fmt;
     xs[8] = xs[7] + quota;
+    xs[9] = xs[8] + dl;
     xs
 }
 
@@ -1539,7 +1541,7 @@ impl CentralPanelish {
                 let cols = table_cols(tb.width()).map(|c| c + tb.min.x);
                 {
                     let y = tb.min.y + HDR_H / 2.0;
-                    let heads = ["#", "from", "soundcloud track", "beatport track", "sc dur", "bp dur", "fmt", "quota", "why / verdict"];
+                    let heads = ["#", "from", "soundcloud track", "beatport track", "sc dur", "bp dur", "fmt", "quota", "dl", "why / verdict"];
                     for (i, h) in heads.iter().enumerate() {
                         paint_t(
                             ui,
@@ -1680,7 +1682,7 @@ impl CentralPanelish {
 
 // ------------------------------------------------------------- row paint
 
-fn paint_row(ui: &Ui, pal: &Pal, row: &PlanRow, r: egui::Rect, cols: [f32; 9]) {
+fn paint_row(ui: &Ui, pal: &Pal, row: &PlanRow, r: egui::Rect, cols: [f32; 10]) {
     let cy = r.center().y;
     // idx
     paint_t(
@@ -1827,18 +1829,29 @@ fn paint_row(ui: &Ui, pal: &Pal, row: &PlanRow, r: egui::Rect, cols: [f32; 9]) {
         RichText::new(q_fit).size(10.5).color(pal.text2).monospace(),
         cols[8] - cols[7] - 12.0,
     );
+    // delivery badge (the source badge sits in the "from" column)
+    let (dc, dcd) = match row.dl {
+        Platform::Beatport => (pal.bp, pal.bp_dim),
+        Platform::SoundCloud => (pal.sc, pal.sc_dim),
+        Platform::YouTube => (pal.yt, pal.yt_dim),
+    };
+    let dcode = RichText::new(row.dl.code()).size(10.5).strong().color(dc).monospace();
+    let dcw = measure(ui, dcode.clone()) + 14.0;
+    let dbr = egui::Rect::from_min_size(egui::pos2(cols[8], cy - 9.0), Vec2::new(dcw, 18.0));
+    pill(ui, dbr, dcd, None, 5.0);
+    paint_t(ui, dbr.min.x + 7.0, cy, dcode, dcw - 14.0);
     // why
-    let why_fit = fit1(ui, &row.why, 10.5, r.max.x - cols[8] - 14.0);
+    let why_fit = fit1(ui, &row.why, 10.5, r.max.x - cols[9] - 14.0);
     paint_t(
         ui,
-        cols[8],
+        cols[9],
         cy,
         RichText::new(why_fit).size(10.5).color(pal.text3).monospace(),
-        r.max.x - cols[8] - 14.0,
+        r.max.x - cols[9] - 14.0,
     );
 }
 
-fn dur_w(cols: [f32; 9]) -> f32 {
+fn dur_w(cols: [f32; 10]) -> f32 {
     cols[5] - cols[4] - 10.0
 }
 
@@ -1984,7 +1997,7 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
     // source card (left): the delivery as-is - SC or YouTube
     let sc_r = egui::Rect::from_min_size(egui::pos2(x0, y0), Vec2::new(sc_w, h));
     card(ui, pal, sc_r);
-    let (plat_label, plat_col) = match row.from {
+    let (plat_label, plat_col) = match row.dl {
         Platform::SoundCloud => ("SOUNDCLOUD", pal.sc),
         Platform::YouTube => ("YOUTUBE", pal.yt),
         Platform::Beatport => ("BEATPORT", pal.bp),
@@ -2094,7 +2107,7 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         let nm = RichText::new(fit1(ui, &row.why, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
         paint_t(ui, bx, cy, nm.clone(), bp_tw);
         cy += text_h(ui, nm, bp_tw).max(16.0) + 4.0;
-        let label = match row.from {
+        let label = match row.dl {
             Platform::YouTube => "delivery \u{00b7} youtube",
             Platform::Beatport => "delivery \u{00b7} beatport",
             Platform::SoundCloud => "delivery \u{00b7} soundcloud",

@@ -162,7 +162,12 @@ pub struct Track {
 #[derive(Clone, Debug, Default)]
 pub struct PlanRow {
     pub idx: usize,
+    /// Source badge: where the row came from - BP*, a SoundCloud upload,
+    /// or a pasted YouTube URL.
     pub from: Platform,
+    /// Delivery badge: what the run will download (often Beatport; a
+    /// Go+/DRM SC row or a pasted YT URL delivers YouTube).
+    pub dl: Platform,
     pub before: String,
     /// Index in `before` where the red span starts (the removed label);
     /// None = nothing cuts red. Byte index (pyw str-index equivalent).
