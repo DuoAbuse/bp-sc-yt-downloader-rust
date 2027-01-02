@@ -584,4 +584,60 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn envelope_top_level_error_keeps_tracks() {
+        // A batch with failures comes back status=error at the top level
+        // (the real v1.6.1 spot-matrix shape: 8 downloaded + 2 failed).
+        // tracks_from must iterate regardless, and the top-level message
+        // must be readable the way run_gate_batch reads it.
+        let stdout = r#"{"status":"error","error":{"code":"SOME_FAILED","message":"2 of 10 tracks failed","fix":"inspect tracks"},"data":{"dry_run":false,"downloaded":8,"failed":2,"tracks":[
+            {"url":"https://downloadgater.com/g/noise-mafia-nueva-yol-02024","status":"downloaded","title":"Noise Mafia - Nueva YoL (MASTER)","path":"E:\\out\\Noise Mafia - Nueva YoL (MASTER).wav","size_bytes":82555280,"format":"original","gate":{"provider":"downloadgater","url":"https://downloadgater.com/g/noise-mafia-nueva-yol-02024"},"error":null},
+            {"url":"https://droploud.com/track/9ad17c6f-40ee-412f-9eb6-c2a32e3cb70a","status":"failed","title":null,"path":null,"size_bytes":null,"format":null,"gate":null,"error":{"code":"NETWORK","message":"SoundCloud blocked this browser or network (\"You have been blocked\")","transient":true}}
+        ]},"warnings":[]}"#;
+        let v = parse_envelope(stdout).expect("envelope");
+        assert_eq!(v["status"], "error");
+        let tracks = tracks_from(&v);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].status, "downloaded");
+        assert_eq!(tracks[0].provider.as_deref(), Some("downloadgater"));
+        assert_eq!(tracks[0].title.as_deref(), Some("Noise Mafia - Nueva YoL (MASTER)"));
+        assert_eq!(tracks[1].status, "failed");
+        assert!(tracks[1].error.as_deref().unwrap().contains("You have been blocked"));
+        // run_gate_batch's envelope_error branch, same reads
+        let is_err = v.get("status").and_then(|s| s.as_str()) == Some("error");
+        let msg = v.get("error").and_then(|e| e.get("message")).and_then(|s| s.as_str());
+        assert!(is_err);
+        assert_eq!(msg, Some("2 of 10 tracks failed"));
+    }
+
+    /// Live end-to-end: the real bun CLI (fork v1.6.1) through run_gate_batch
+    /// on a downloadgater gate — the one provider proven on both VPN legs.
+    /// `cargo test -- --ignored live_downloadgater`. Needs network + bun +
+    /// the fork repo; ~1 min, 78 MB landed in a temp dir.
+    #[test]
+    #[ignore]
+    fn live_downloadgater_batch() {
+        let cfg = Config::default();
+        let dir = std::env::temp_dir().join("bpdl-gate-live-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cancel = AtomicBool::new(false);
+        let out = run_gate_batch(
+            &cfg,
+            &["https://downloadgater.com/g/noise-mafia-nueva-yol-02024".to_string()],
+            &dir,
+            &cancel,
+        )
+        .expect("run_gate_batch");
+        assert_eq!(out.outcome, GateOutcome::Done, "stderr: {}", out.stderr_tail);
+        assert_eq!(out.tracks.len(), 1);
+        let t = &out.tracks[0];
+        assert_eq!(t.status, "downloaded", "error: {:?}", t.error);
+        assert_eq!(t.provider.as_deref(), Some("downloadgater"));
+        let path = t.path.as_deref().expect("path");
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        assert!(size > 10_000_000, "file too small: {size} at {path}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
