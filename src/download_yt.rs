@@ -312,16 +312,21 @@ pub struct YtEntry {
 /// an Err the caller logs and moves past - the next variant still runs.
 pub fn yt_search(exe: &Path, variant: &str, count: u32) -> Result<Vec<YtEntry>, String> {
     let q = format!("ytsearch{count}:{variant}");
-    let out = Command::new(exe)
-        .args([
-            "--ignore-config",
-            "--no-warnings",
-            "--quiet",
-            "--flat-playlist",
-            "--dump-single-json",
-            &q,
-        ])
-        .output()
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "--ignore-config",
+        "--no-warnings",
+        "--quiet",
+        "--flat-playlist",
+        "--dump-single-json",
+        &q,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output()
         .map_err(|e| format!("yt-dlp spawn failed: {e}"))?;
     if !out.status.success() {
         let code = out
@@ -437,16 +442,21 @@ pub fn recheck_localized_titles(
     let mut patched = 0;
     for (_gap, i) in cands.iter().take(3) {
         let watch = merged[*i].webpage_url.clone();
-        let out = Command::new(exe)
-            .args([
-                "--ignore-config",
-                "--no-warnings",
-                "--quiet",
-                "--print",
-                "%(title)s",
-                &watch,
-            ])
-            .output();
+        let mut cmd = Command::new(exe);
+        cmd.args([
+            "--ignore-config",
+            "--no-warnings",
+            "--quiet",
+            "--print",
+            "%(title)s",
+            &watch,
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let out = cmd.output();
         let new_t = match out {
             Ok(o) if o.status.success() => {
                 String::from_utf8_lossy(&o.stdout).trim().to_string()

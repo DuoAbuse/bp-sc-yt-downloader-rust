@@ -217,12 +217,17 @@ fn run_captured(exe: &Path, args: &[&str], timeout: Duration) -> std::io::Result
             // tree-kill: `cmd /C`'s grandchild can outlive the direct child;
             // /T takes the whole tree down so the file locks release too.
             let pid = child.id();
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
+            let mut tk = Command::new("taskkill");
+            tk.args(["/PID", &pid.to_string(), "/T", "/F"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                tk.creation_flags(CREATE_NO_WINDOW);
+            }
+            let _ = tk.status();
             let _ = child.kill();
             let _ = child.wait();
             break true;

@@ -138,7 +138,14 @@ fn ytdlp_meta(exe: &Path, url: &str, cfg: &Config) -> (String, Option<f64>, Stri
     let mut args: Vec<String> = vec!["-J".into(), "--no-warnings".into()];
     args.extend(cookie_args(cfg));
     args.push(url.to_string());
-    let out = match Command::new(exe).args(&args).output() {
+    let mut cmd = Command::new(exe);
+    cmd.args(&args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = match cmd.output() {
         Ok(o) => o,
         Err(_) => return empty,
     };
@@ -192,7 +199,14 @@ fn flat_extract(exe: &Path, url: &str, cfg: &Config) -> Option<Flat> {
         vec!["-J".into(), "--flat-playlist".into(), "--no-warnings".into()];
     args.extend(cookie_args(cfg));
     args.push(url.to_string());
-    let out = Command::new(exe).args(&args).output().ok()?;
+    let mut cmd = Command::new(exe);
+    cmd.args(&args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
