@@ -436,9 +436,11 @@ mod tests {
         assert!(!p.strict);
         assert!(p.weak_edit_sc);
         assert!(!p.auto_weak);
-        let mut cfg = Config::default();
-        cfg.lane = "my_streaming".into();
-        cfg.overflow = "flac".into();
+        let cfg = Config {
+            lane: "my_streaming".into(),
+            overflow: "flac".into(),
+            ..Config::default()
+        };
         let p = Policy::from_cfg(&cfg);
         assert_eq!(p.bp_lane, "stream");
         assert!(p.steps.is_empty());
@@ -511,8 +513,10 @@ mod tests {
 
     #[test]
     fn flac_full_aac_step_consumes_aac() {
-        let mut cfg = Config::default();
-        cfg.overflow = "aac".into();
+        let cfg = Config {
+            overflow: "aac".into(),
+            ..Config::default()
+        };
         let mut q = Quota { flac: 10, aac: 0 };
         let r = route_one(
             &Policy::from_cfg(&cfg),
@@ -531,8 +535,10 @@ mod tests {
 
     #[test]
     fn both_quotas_full_strict_skips() {
-        let mut cfg = Config::default();
-        cfg.overflow = "flac".into();
+        let cfg = Config {
+            overflow: "flac".into(),
+            ..Config::default()
+        };
         let mut q = Quota { flac: 10, aac: 50 };
         let r = route_one(
             &Policy::from_cfg(&cfg),
@@ -564,8 +570,10 @@ mod tests {
             "edit mismatch (SC 'Original Mix' vs BP 'Extended Mix') → SoundCloud"
         );
         // bp_only → SKIP, sc_yt_expected false
-        let mut cfg = Config::default();
-        cfg.beatport_only = true;
+        let cfg = Config {
+            beatport_only: true,
+            ..Config::default()
+        };
         let r = route_one(
             &Policy::from_cfg(&cfg),
             "001",
@@ -628,8 +636,10 @@ mod tests {
         assert_eq!(r.source, Source::Sc);
         assert_eq!(r.reason, "no BP match → SoundCloud");
         assert_eq!(r.tier, Some(MatchTier::None));
-        let mut cfg = Config::default();
-        cfg.beatport_only = true;
+        let cfg = Config {
+            beatport_only: true,
+            ..Config::default()
+        };
         let r = route_one(
             &Policy::from_cfg(&cfg),
             "001",

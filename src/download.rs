@@ -399,7 +399,9 @@ fn run_sc_job(
             break;
         }
         wait_pause(&ctl.paused, &ctl.cancel);
-        let url = r.entry.url.clone();
+        // api-v2 form: yt-dlp's watch-URL resolve path 404s on SC's
+        // /resolve for tracks/ URLs (see yt_watch_url).
+        let url = crate::download_yt::yt_watch_url(&r.entry.url);
         send(&format!(">> {url}"));
 
         // DRM entry: straight to the YouTube worker (no throttle, no skips).
@@ -471,11 +473,10 @@ fn run_sc_job(
                 }
                 // Archived, but the file is gone: drop the archive line so
                 // the track downloads again.
-                if let (Some(ap), Some(a)) = (&job.arch, aid.as_ref()) {
-                    if drop_line(ap, a) {
+                if let (Some(ap), Some(a)) = (&job.arch, aid.as_ref())
+                    && drop_line(ap, a) {
                         arch_ids.remove(a);
                     }
-                }
                 send(&format!("Re-downloading (file was deleted): \"{label}\""));
             }
         }
@@ -500,12 +501,11 @@ fn run_sc_job(
         });
         match dl {
             Ok(()) => {
-                if let (Some(ap), Some(id)) = (&job.arch, r.entry.id.as_deref()) {
-                    if let Some(a) = archive_id_for(&url, id) {
+                if let (Some(ap), Some(id)) = (&job.arch, r.entry.id.as_deref())
+                    && let Some(a) = archive_id_for(&url, id) {
                         append_line(ap, &a);
                         arch_ids.insert(a);
                     }
-                }
                 done += 1;
                 let _ = tx.send(RunMsg::Progress {
                     title: entry_label(r),
@@ -597,7 +597,6 @@ fn sc_meta_of(r: &Routed) -> ScMeta {
         year: String::new(),
         permalink: Some(r.entry.url.clone()),
         artwork_url: None,
-        ..Default::default()
     }
 }
 

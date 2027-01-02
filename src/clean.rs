@@ -181,11 +181,11 @@ fn promo_search(s: &str) -> bool {
     let mut cursor = 0usize;
     while let Some(caps) = rx.captures_at(s, cursor) {
         let m = caps.get(0).expect("whole match");
-        let ok = caps.name("dl").map_or(true, |_| {
+        let ok = caps.name("dl").is_none_or(|_| {
             s[m.end()..]
                 .chars()
                 .next()
-                .map_or(true, |c| !c.is_ascii_alphanumeric())
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
         });
         if ok {
             return true;
@@ -203,11 +203,11 @@ fn sub_promo(s: &str) -> String {
     let mut cursor = 0usize;
     while let Some(caps) = rx.captures_at(s, cursor) {
         let m = caps.get(0).expect("whole match");
-        let ok = caps.name("dl").map_or(true, |_| {
+        let ok = caps.name("dl").is_none_or(|_| {
             s[m.end()..]
                 .chars()
                 .next()
-                .map_or(true, |c| !c.is_ascii_alphanumeric())
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
         });
         if !ok {
             cursor = m.start() + s[m.start()..].chars().next().unwrap().len_utf8();
@@ -234,7 +234,7 @@ fn sub_bare(s: &str) -> String {
         let ok = s[bare_end..]
             .chars()
             .next()
-            .map_or(true, |c| !c.is_ascii_alphanumeric());
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
         if !ok {
             cursor = m.start() + s[m.start()..].chars().next().unwrap().len_utf8();
             continue;
@@ -318,8 +318,8 @@ fn clean_freedl_title_legacy(title: &str) -> String {
     let mut i = 0usize;
     while i < chars.len() {
         let ch = chars[i];
-        if let Some(close) = pair_close(ch) {
-            if let Some(off) = chars[i + 1..].iter().position(|&c| c == close) {
+        if let Some(close) = pair_close(ch)
+            && let Some(off) = chars[i + 1..].iter().position(|&c| c == close) {
                 let j = i + 1 + off;
                 let content: String = chars[i + 1..j].iter().collect();
                 if promo_search(&content)
@@ -343,7 +343,6 @@ fn clean_freedl_title_legacy(title: &str) -> String {
                     continue;
                 }
             }
-        }
         out.push(ch);
         i += 1;
     }
@@ -376,7 +375,7 @@ fn clean_freedl_title_legacy(title: &str) -> String {
         return t;
     }
     t = freedl_spaces()
-        .replace_all(&freedl_edge_trim().replace_all(&t, "").to_string(), " ")
+        .replace_all(freedl_edge_trim().replace_all(&t, "").as_ref(), " ")
         .to_string();
     let trimmed = t.trim().to_string();
     if trimmed.is_empty() {
@@ -815,11 +814,11 @@ fn curated_sub(work: &str) -> String {
             let left_ok = work[..m.start()]
                 .chars()
                 .next_back()
-                .map_or(true, |c| !c.is_ascii_alphabetic());
+                .is_none_or(|c| !c.is_ascii_alphabetic());
             let right_ok = work[m.end()..]
                 .chars()
                 .next()
-                .map_or(true, |c| !c.is_ascii_alphabetic());
+                .is_none_or(|c| !c.is_ascii_alphabetic());
             if !left_ok || !right_ok {
                 cursor = m.start() + work[m.start()..].chars().next().unwrap().len_utf8();
                 continue;
@@ -958,8 +957,8 @@ mod tests {
         assert_eq!(w.rank.values().max().copied(), Some(count - 1));
         assert_eq!(w.rank.get(first), Some(&0));
         // spot-check the rank order is preserved (first ten lines ascending)
-        for i in 0..10 {
-            assert_eq!(w.rank.get(raw[i]), Some(&i));
+        for (i, word) in raw.iter().take(10).enumerate() {
+            assert_eq!(w.rank.get(word), Some(&i));
         }
     }
 

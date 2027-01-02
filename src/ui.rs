@@ -13,7 +13,7 @@ use egui::{
 use crate::bp_auth;
 use crate::bp_client::{self, ProQuota};
 use crate::config::Config;
-use crate::download::{self, FailedItem, RunCtl, RunMsg, RunSource};
+use crate::download::{self, FailedItem, RunCtl, RunMsg, RunResult, RunSource};
 use crate::links;
 use crate::matcher::{self, Batch};
 use crate::mock;
@@ -608,7 +608,7 @@ impl App {
     }
 
     /// pyw 12215-12343's uncensor popup: one section per ask (the file
-    /// + the token in its old title), radios to leave as is or pick a
+    /// plus the token in its old title), radios to leave as is or pick a
     /// candidate; Apply re-tags and renames each chosen file, the X /
     /// "Leave all" keeps the applied (censor-fragment) title.
     fn ask_modal(&mut self, ctx: &Context, pal: &Pal) {
@@ -846,58 +846,67 @@ impl eframe::App for App {
         }
 
         // ------------------------------------------- download run worker poll
-        if let Some(rx) = self.run_rx.as_ref() {
-            match rx.try_recv() {
-                Ok(m) => match m {
-                    RunMsg::Log(s) => {
-                        let tag = run_log_tag(&s);
-                        self.log(tag, &s);
-                    }
-                    RunMsg::Progress { title, frac } => {
-                        self.prog_title = title;
-                        self.prog_frac = Some(frac);
-                    }
-                    RunMsg::Finished(res) => {
-                        self.run_rx = None;
-                        self.run_ctl = None;
-                        self.run_busy = false;
-                        self.prog_title.clear();
-                        self.prog_frac = None;
-                        self.failed = res.failed;
-                        self.asks = res.asks;
-                        self.ask_choices = vec![None; self.asks.len()];
-                        if res.cancelled {
-                            self.log("warn", "[run] cancelled");
-                        } else if self.failed.is_empty() {
-                            self.log("ok", "[run] done - everything landed");
-                        } else {
-                            self.log(
-                                "warn",
-                                &format!("[run] done - {} track(s) failed", self.failed.len()),
-                            );
+        // Drain every queued message per tick: eframe never wakes on a channel
+        // send, so handling one Ok per tick and sleeping left Finished stuck
+        // behind queued lines (strip frozen at the last Progress).
+        if let Some(rx) = self.run_rx.take() {
+            let mut fin: Option<RunResult> = None;
+            let mut died = false;
+            while fin.is_none() && !died {
+                match rx.try_recv() {
+                    Ok(m) => match m {
+                        RunMsg::Log(s) => {
+                            let tag = run_log_tag(&s);
+                            self.log(tag, &s);
                         }
-                        if !self.asks.is_empty() {
-                            self.ask_open = true;
-                            self.log(
-                                "info",
-                                &format!(
-                                    "[uncensor] {} ask(s) - pick replacements or leave them",
-                                    self.asks.len()
-                                ),
-                            );
+                        RunMsg::Progress { title, frac } => {
+                            self.prog_title = title;
+                            self.prog_frac = Some(frac);
                         }
-                    }
-                },
-                Err(mpsc::TryRecvError::Empty) => {
-                    // keep the strip hot while the run streams
-                    ctx.request_repaint();
+                        RunMsg::Finished(res) => fin = Some(res),
+                    },
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => died = true,
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.run_rx = None;
-                    self.run_ctl = None;
-                    self.run_busy = false;
-                    self.log("warn", "[run] worker died without a result");
+            }
+            if let Some(res) = fin {
+                self.run_rx = None;
+                self.run_ctl = None;
+                self.run_busy = false;
+                self.prog_title.clear();
+                self.prog_frac = None;
+                self.failed = res.failed;
+                self.asks = res.asks;
+                self.ask_choices = vec![None; self.asks.len()];
+                if res.cancelled {
+                    self.log("warn", "[run] cancelled");
+                } else if self.failed.is_empty() {
+                    self.log("ok", "[run] done - everything landed");
+                } else {
+                    self.log(
+                        "warn",
+                        &format!("[run] done - {} track(s) failed", self.failed.len()),
+                    );
                 }
+                if !self.asks.is_empty() {
+                    self.ask_open = true;
+                    self.log(
+                        "info",
+                        &format!(
+                            "[uncensor] {} ask(s) - pick replacements or leave them",
+                            self.asks.len()
+                        ),
+                    );
+                }
+            } else if died {
+                self.run_rx = None;
+                self.run_ctl = None;
+                self.run_busy = false;
+                self.log("warn", "[run] worker died without a result");
+            } else {
+                self.run_rx = Some(rx);
+                // keep the strip hot while the run streams
+                ctx.request_repaint();
             }
         }
 
@@ -1778,11 +1787,10 @@ fn paint_run_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, app: &mut App) {
     let wp = btn_w(ui, pl);
     rx -= wp;
     let (_, cp) = button_pill(ui, pal, rx, cy, pl, pc, "runpause");
-    if cp {
-        if let Some(c) = app.run_ctl.as_ref() {
+    if cp
+        && let Some(c) = app.run_ctl.as_ref() {
             c.paused.fetch_xor(true, Ordering::Relaxed);
         }
-    }
 }
 
 fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, app: &mut App) {

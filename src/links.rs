@@ -81,10 +81,8 @@ pub fn parse_urls(text: &str) -> Vec<ParsedLink> {
         }
         let url = if tok.contains("://") {
             tok.to_string()
-        } else if tok.starts_with("www.") {
-            format!("https://{tok}")
-        } else if tok.starts_with("youtu.be/") {
-            format!("https://{tok}") // bare YT short link, scheme-less
+        } else if tok.starts_with("www.") || tok.starts_with("youtu.be/") {
+            format!("https://{tok}") // scheme-less: bare www. / YT short link
         } else {
             continue; // not a URL we can place
         };

@@ -11,7 +11,7 @@
 //!   exported cookies attached, YouTube answers artist+title queries with
 //!   EMPTY result pages ("Domination KX CHR" -> 0 entries while the same
 //!   query run anonymous lists the upload instantly). The search calls
-//!   carry `--ignoreconfig` and no cookie args at all; only the download
+//!   carry `--ignore-config` and no cookie args at all; only the download
 //!   side gets them (age-gated videos need them there).
 //! * **`process=False` maps to `--flat-playlist`** for search (id/title/
 //!   duration/uploader without full extraction - one broken result cannot
@@ -86,14 +86,70 @@ pub struct YtOpts {
 
 /// pyw `build_options`, yt arm. `folder` is the playlist folder (sub or
 /// main); `archive` the playlist's archive.txt when skip_seen is on.
+/// yt-dlp 2026.12 routes a `soundcloud.com/tracks/<id>` watch URL through the
+/// DRM extractor's resolve path, which calls api-v2 `/resolve?url=<tracks
+/// form>` - and SC answers that form with a 404 (caught live 2027-01-01 by
+/// patching `requests.Session.send`; the pyw survives only its in-process
+/// extractor path). The `api-v2.soundcloud.com/tracks/<id>` form matches the
+/// plain `/tracks/{id}` fetch and extracts fine. Rewrite watch URLs for the
+/// child; sets, permalinks and already-api URLs pass through untouched.
+pub fn yt_watch_url(url: &str) -> String {
+    let t = url.trim().trim_end_matches('/');
+    for prefix in [
+        "https://soundcloud.com/tracks/",
+        "http://soundcloud.com/tracks/",
+    ] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if !id.is_empty() {
+                return format!("https://api-v2.soundcloud.com/tracks/{id}");
+            }
+        }
+    }
+    url.to_string()
+}
+
+#[cfg(test)]
+mod watch_url_tests {
+    use super::yt_watch_url;
+
+    #[test]
+    fn tracks_watch_url_becomes_api_v2() {
+        assert_eq!(
+            yt_watch_url("https://soundcloud.com/tracks/2311585628"),
+            "https://api-v2.soundcloud.com/tracks/2311585628"
+        );
+        assert_eq!(
+            yt_watch_url("http://soundcloud.com/tracks/2303196062"),
+            "https://api-v2.soundcloud.com/tracks/2303196062"
+        );
+        assert_eq!(
+            yt_watch_url("https://soundcloud.com/tracks/2311585628/some-slug?in_track=x"),
+            "https://api-v2.soundcloud.com/tracks/2311585628"
+        );
+    }
+
+    #[test]
+    fn other_forms_pass_through() {
+        for u in [
+            "https://api-v2.soundcloud.com/tracks/123",
+            "https://soundcloud.com/artist/set-name",
+            "https://soundcloud.com/artist/track-name",
+            "https://www.youtube.com/watch?v=abc123",
+        ] {
+            assert_eq!(yt_watch_url(u), u, "{u}");
+        }
+    }
+}
+
 pub fn yt_opts(cfg: &Config, ffmpeg: Option<&Path>, folder: &Path, archive: Option<&Path>) -> YtOpts {
     let mut args: Vec<String> = vec![
-        "--ignoreconfig".into(),
+        "--ignore-config".into(),
         "--windows-filenames".into(),
         // No "noplaylist" key on purpose (pyw L2031): playlist/mix/set
         // links are expanded by this app itself, so yt-dlp's playlist
         // switch is never consulted.
-        "--concurrent-fragment-downloads".into(),
+        "--concurrent-fragments".into(),
         "4".into(),
     ];
     // Only set the key with a real binary: an explicit empty string
@@ -250,7 +306,7 @@ pub struct YtEntry {
 }
 
 /// One anonymous `ytsearch<count>:` query (pyw L1713-1730). Search must
-/// NEVER ride the logged-in session: no cookie args, `--ignoreconfig`,
+/// NEVER ride the logged-in session: no cookie args, `--ignore-config`,
 /// and `--flat-playlist` so one broken result (age-gated, dead stream)
 /// cannot kill the whole query. A missing binary or unparseable output is
 /// an Err the caller logs and moves past - the next variant still runs.
@@ -258,7 +314,7 @@ pub fn yt_search(exe: &Path, variant: &str, count: u32) -> Result<Vec<YtEntry>, 
     let q = format!("ytsearch{count}:{variant}");
     let out = Command::new(exe)
         .args([
-            "--ignoreconfig",
+            "--ignore-config",
             "--no-warnings",
             "--quiet",
             "--flat-playlist",
@@ -364,11 +420,10 @@ pub fn recheck_localized_titles(
         if toks.is_empty() || toks.iter().any(|t| want.contains(t)) {
             continue; // shares a token with the SC title - no recheck needed
         }
-        if let (Some(sd), Some(cd)) = (sc_dur, e.duration) {
-            if (cd - sd).abs() > 45.0 {
+        if let (Some(sd), Some(cd)) = (sc_dur, e.duration)
+            && (cd - sd).abs() > 45.0 {
                 continue;
             }
-        }
         let gap = match (e.duration, sc_dur) {
             (Some(a), Some(b)) => (a - b).abs(),
             _ => 0.0,
@@ -384,7 +439,7 @@ pub fn recheck_localized_titles(
         let watch = merged[*i].webpage_url.clone();
         let out = Command::new(exe)
             .args([
-                "--ignoreconfig",
+                "--ignore-config",
                 "--no-warnings",
                 "--quiet",
                 "--print",
@@ -585,15 +640,13 @@ pub fn yt_retry(
         // repeating the song name, and search results rotate per request -
         // breaking on it ended the search before the artist's own upload
         // was ever looked for (the N4C/YuB "Like This" miss of 2026-12-18).
-        if top_score >= 0.70 {
-            if let Some(top) = ranked.first() {
-                if identity::is_own_channel(&top.channel, &author, &artist)
+        if top_score >= 0.70
+            && let Some(top) = ranked.first()
+                && identity::is_own_channel(&top.channel, &author, &artist)
                     && identity::same_song(&title, &top.title, artist_eff)
                 {
                     break;
                 }
-            }
-        }
     }
 
     // YouTube localizes search-result titles per audience language while
@@ -703,8 +756,8 @@ pub fn yt_retry(
         }
         let e = &merged[*idx];
         let yt_line = format!("youtube {}", e.id);
-        if let Some(ids) = arch_ids.as_mut() {
-            if ids.contains(&yt_line) {
+        if let Some(ids) = arch_ids.as_mut()
+            && ids.contains(&yt_line) {
                 // The archive line can name a different upload than the file
                 // on disk carries (search results rotate, titles get cleaned
                 // after download), so check both the raw and the cleaned
@@ -726,16 +779,14 @@ pub fn yt_retry(
                 }
                 // The file is gone: drop the archive line so the retry
                 // downloads.
-                if let Some(p) = &opts.archive_path {
-                    if archive::drop_line(p, &yt_line) {
+                if let Some(p) = &opts.archive_path
+                    && archive::drop_line(p, &yt_line) {
                         ids.remove(&yt_line);
                         log(&format!(
                             "Re-downloading deleted YouTube copy of \u{201c}{q}\u{201d}\u{2026}"
                         ));
                     }
-                }
             }
-        }
         // Search entries carry a resolved stream URL in 'url'; the watch
         // URL is what re-extracts to the real video title (for filenames).
         let watch = e.webpage_url.clone();
@@ -882,7 +933,7 @@ fn by_tail_re() -> &'static regex::Regex {
 pub fn slug_title_from_url(url: &str) -> String {
     let u = url.trim().trim_end_matches('/');
     match u.rsplit_once('/') {
-        Some((_, last)) => last.replace('-', " ").replace('_', " ").trim().to_string(),
+        Some((_, last)) => last.replace(['-', '_'], " ").trim().to_string(),
         None => url.to_string(),
     }
 }
@@ -1084,7 +1135,7 @@ mod tests {
         assert!(j.contains("--audio-format flac"), "{j}");
         assert!(j.contains("--audio-quality 0"), "{j}");
         assert!(j.contains("--windows-filenames"), "{j}");
-        assert!(j.contains("--ignoreconfig"), "{j}");
+        assert!(j.contains("--ignore-config"), "{j}");
         assert!(j.contains("%(title)s.%(ext)s"), "{j}");
         // Search-side flags never ride the download opts.
         assert!(!j.contains("ytsearch"), "{j}");

@@ -171,32 +171,51 @@ struct ProcOut {
     timed_out: bool,
 }
 
+/// Unique temp file under the app dir for a file-redirected child run.
+/// Concurrency-safe across overlapping runs (pid + monotonic counter).
+pub fn tool_tmp(kind: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = bpdl_dir();
+    let _ = fs::create_dir_all(&dir);
+    dir.join(format!(
+        "{kind}_{}_{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 /// py's subprocess.run(capture_output, CREATE_NO_WINDOW, timeout=N). Std
-/// Command has no timeout, so the wait is polled; the captured pipes are
-/// tiny (version strings, ffprobe JSON) so no buffer deadlock is possible.
+/// Command has no timeout, so the wait is polled.
+///
+/// Output goes to temp FILES, not pipes: a `cmd /C` wrapper's grandchild can
+/// inherit the pipe handles, and once the direct child exits, a bare
+/// wait_with_output blocks on pipes a live grandchild still holds - past any
+/// deadline, because the deadline check never runs again (seen 2027-02-01:
+/// an ffprobe under `cargo run` wedged the download worker for 13+ minutes
+/// with zero open connections). A file has no EOF protocol: it is readable
+/// the moment the bytes are written, so neither the wait nor the read can
+/// wedge on a stray handle holder.
 fn run_captured(exe: &Path, args: &[&str], timeout: Duration) -> std::io::Result<ProcOut> {
+    let out_f = tool_tmp("tool_out");
+    let err_f = tool_tmp("tool_err");
     let mut child = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(fs::File::create(&out_f)?)
+        .stderr(fs::File::create(&err_f)?)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     let deadline = Instant::now() + timeout;
-    loop {
+    let mut code = None;
+    let timed_out = loop {
         if let Some(status) = child.try_wait()? {
-            let out = child.wait_with_output()?;
-            return Ok(ProcOut {
-                code: status.code(),
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                timed_out: false,
-            });
+            code = status.code();
+            break false;
         }
         if Instant::now() >= deadline {
-            // tree-kill: `cmd /C`'s grandchild inherits the stdout pipe, so
-            // killing cmd alone leaves wait_with_output blocked on the pipe
-            // until the grandchild exits on its own (~5 s for ping).
+            // tree-kill: `cmd /C`'s grandchild can outlive the direct child;
+            // /T takes the whole tree down so the file locks release too.
             let pid = child.id();
             let _ = Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -205,16 +224,21 @@ fn run_captured(exe: &Path, args: &[&str], timeout: Duration) -> std::io::Result
                 .stderr(Stdio::null())
                 .status();
             let _ = child.kill();
-            let out = child.wait_with_output()?;
-            return Ok(ProcOut {
-                code: None,
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                timed_out: true,
-            });
+            let _ = child.wait();
+            break true;
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
+    };
+    let stdout = fs::read_to_string(&out_f).unwrap_or_default();
+    let stderr = fs::read_to_string(&err_f).unwrap_or_default();
+    let _ = fs::remove_file(&out_f);
+    let _ = fs::remove_file(&err_f);
+    Ok(ProcOut {
+        code,
+        stdout,
+        stderr,
+        timed_out,
+    })
 }
 
 /// py's `(out.stderr or "")[-300:]` on chars.
@@ -437,8 +461,8 @@ pub fn pick_btbn_asset(rel: &Value) -> Option<BtbNAsset> {
     }
     if cands.is_empty() {
         let tag = rel.get("tag_name").and_then(Value::as_str).unwrap_or("");
-        if Regex::new(r"n?\d").unwrap().is_match(tag) {
-            if let Some(a) = assets.iter().find(|a| name_of(a).ends_with("win64-gpl.zip")) {
+        if Regex::new(r"n?\d").unwrap().is_match(tag)
+            && let Some(a) = assets.iter().find(|a| name_of(a).ends_with("win64-gpl.zip")) {
                 return Some((
                     name_of(a),
                     url_of(a),
@@ -446,12 +470,11 @@ pub fn pick_btbn_asset(rel: &Value) -> Option<BtbNAsset> {
                     tag.trim_start_matches('n').to_string(),
                 ));
             }
-        }
     }
     if cands.is_empty() {
         return None;
     }
-    cands.sort_by(|a, b| (&a.2).cmp(&b.2));
+    cands.sort_by(|a, b| a.2.cmp(&b.2));
     cands.pop()
 }
 
@@ -556,7 +579,7 @@ fn install_ffmpeg_bundle(log: &mut dyn FnMut(&str)) -> Result<String, String> {
             .find(|a| {
                 a.get("name")
                     .and_then(Value::as_str)
-                    .map_or(false, |n| n.eq_ignore_ascii_case("checksums.sha256"))
+                    .is_some_and(|n| n.eq_ignore_ascii_case("checksums.sha256"))
             })
         {
             let sum_url = sum
@@ -565,11 +588,10 @@ fn install_ffmpeg_bundle(log: &mut dyn FnMut(&str)) -> Result<String, String> {
                 .unwrap_or_default();
             if !sum_url.is_empty() {
                 let cs_path = tmp.join("checksums.sha256");
-                if fetch_to(sum_url, &cs_path).is_ok() {
-                    if let Ok(text) = fs::read_to_string(&cs_path) {
+                if fetch_to(sum_url, &cs_path).is_ok()
+                    && let Ok(text) = fs::read_to_string(&cs_path) {
                         expected = expected_checksum(&text, &name);
                     }
-                }
             }
         }
         if !expected.is_empty() {

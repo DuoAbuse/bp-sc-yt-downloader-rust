@@ -78,11 +78,10 @@ impl ScClient {
 
     /// SoundCloud's public web client_id, scraped from its JS assets.
     fn api_client_id(&self) -> Result<String, String> {
-        if let Ok(g) = self.client_id.lock() {
-            if let Some(cid) = g.clone() {
+        if let Ok(g) = self.client_id.lock()
+            && let Some(cid) = g.clone() {
                 return Ok(cid);
             }
-        }
         let hdrs = [("User-Agent", UA)];
         let webpage = self
             .http
@@ -126,7 +125,7 @@ impl ScClient {
     fn fetch_track(&self, target: &str) -> Result<Value, NetErr> {
         let mut first = true;
         loop {
-            let cid = self.api_client_id().map_err(|e| NetErr::Transport(e))?;
+            let cid = self.api_client_id().map_err(NetErr::Transport)?;
             let sep = if target.contains('?') { '&' } else { '?' };
             let url = format!("{target}{sep}client_id={cid}");
             let (status, body) = self
@@ -165,9 +164,12 @@ impl ScClient {
     /// oEmbed fallback. Never errors: a dead/private/odd URL yields an empty
     /// title — the no-title signal every caller already handles.
     pub fn track_meta(&self, url: &str) -> ScMeta {
-        // api-v2 track URLs resolve directly by id; web URLs go through
-        // /resolve?url=...
-        let target = match regex::Regex::new(r"api-v2\.soundcloud\.com/tracks/(\d+)") {
+        // A tracks/ URL - web form (soundcloud.com/tracks/ID) or api-v2 -
+        // carries the id, so hit the api-v2 track target directly; the
+        // /resolve?url= endpoint 404s on the web tracks/ form (and oEmbed
+        // with it), which used to drop every pasted web link to no-title.
+        // Other permalinks still go through /resolve?url=...
+        let target = match regex::Regex::new(r"soundcloud\.com/tracks/(\d+)") {
             Ok(re) => re
                 .captures(url)
                 .map(|c| format!("https://api-v2.soundcloud.com/tracks/{}", &c[1])),
@@ -254,5 +256,17 @@ mod tests {
             "https://soundcloud.com/samuel-moriero/samuel-moriero-watch-out-2",
         );
         assert!(!meta.title.is_empty(), "resolve or oembed must title it");
+    }
+
+    /// The web tracks/ form resolves through the api-v2 track target: the
+    /// /resolve?url= endpoint (and oEmbed) 404 on it, so before the target
+    /// regex knew the web form every pasted tracks/ link came back no-title.
+    #[test]
+    #[ignore]
+    fn live_resolve_tracks_form() {
+        let sc = ScClient::new();
+        let meta = sc.track_meta("https://soundcloud.com/tracks/2303196062");
+        assert!(!meta.title.is_empty(), "tracks/ form must resolve by id");
+        assert_eq!(meta.title, "SEXY KICKS");
     }
 }

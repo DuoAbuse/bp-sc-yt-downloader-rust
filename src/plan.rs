@@ -72,6 +72,29 @@ fn tier_str(t: Option<MatchTier>) -> &'static str {
     }
 }
 
+/// phase 2: the rev refinement - the preview's verdict replaces the static
+/// uncensor guess once it exists; `rev_kind`/`rev_note` arrive empty until
+/// the review phase wires `_plan_rev` in. In a helper so the phase-2 empty
+/// literals don't fold the condition away at the call site.
+fn rev_refine(bits: &mut Vec<String>, rev_kind: &str, rev_note: &str) {
+    if !rev_note.is_empty() && !rev_kind.is_empty() {
+        bits.retain(|b| b != "? asks");
+        if rev_kind == "clean" {
+            bits.push("cleaned".into());
+        } else if rev_kind == "asks" {
+            bits.push("? asks".into());
+        }
+    }
+}
+
+fn rev_note_suffix(why: String, rev_note: &str) -> String {
+    if !rev_note.is_empty() {
+        format!("{why}  \u{00b7}  {rev_note}")
+    } else {
+        why
+    }
+}
+
 /// One pyw `_render_plan` row iteration (8146-8317), minus the folded
 /// preview's rev machinery (`rev_kind`/`rev_note` arrive empty until the
 /// review phase wires `_plan_rev` in).
@@ -128,14 +151,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
     // uncensor guess. Phase 2: no preview yet — `rev_kind` "" keeps both.
     let rev_kind = "";
     let rev_note = "";
-    if !rev_note.is_empty() && rev_kind != "" {
-        bits.retain(|b| b != "? asks");
-        if rev_kind == "clean" {
-            bits.push("cleaned".into());
-        } else if rev_kind == "asks" {
-            bits.push("? asks".into());
-        }
-    }
+    rev_refine(&mut bits, rev_kind, rev_note);
     if is_dup {
         bits.push("duplicate".into());
     }
@@ -170,9 +186,9 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
             if tok.is_empty() {
                 continue;
             }
-            if let Some(at) = fc.find(&tok) {
-                if let Some(lo) = fc[..at].rfind('(') {
-                    if let Some(rel) = fc[at..].find(')') {
+            if let Some(at) = fc.find(&tok)
+                && let Some(lo) = fc[..at].rfind('(')
+                    && let Some(rel) = fc[at..].find(')') {
                         let hi = at + rel;
                         if hi > lo {
                             let head = after_t[..lo].trim_end();
@@ -181,20 +197,16 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
                             cut_from = Some(lo);
                         }
                     }
-                }
-            }
             break; // pyw: the first token found wins
         }
     } else if rev_kind == "clean" {
         let s = after_t.trim_end();
-        if s.ends_with(')') {
-            if let Some(lo) = s.rfind('(') {
-                if lo > 0 && !s[..lo].trim().is_empty() {
+        if s.ends_with(')')
+            && let Some(lo) = s.rfind('(')
+                && lo > 0 && !s[..lo].trim().is_empty() {
                     after_t = s[..lo].trim_end().to_string();
                     cut_from = Some(lo);
                 }
-            }
-        }
     }
 
     // quota (2.3.4 v8): speaks in words. A BP row with no cost still says
@@ -233,10 +245,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         "\u{2014}".into()
     };
 
-    let mut why = r.reason.clone();
-    if !rev_note.is_empty() {
-        why = format!("{why}  \u{00b7}  {rev_note}");
-    }
+    let why = rev_note_suffix(r.reason.clone(), rev_note);
 
     let after_ask = if bits.iter().any(|b| b == "? asks") {
         Some("ask".to_string())
@@ -262,11 +271,10 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
             s1.push(cv.year.clone());
         }
         let mut s2: Vec<String> = Vec::new();
-        if let Some(b) = cv.bpm {
-            if b > 0.0 {
+        if let Some(b) = cv.bpm
+            && b > 0.0 {
                 s2.push(format!("{} BPM", b as i64));
             }
-        }
         if !cv.key.is_empty() {
             s2.push(cv.key.clone());
         }

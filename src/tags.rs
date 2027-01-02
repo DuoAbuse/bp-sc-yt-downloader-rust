@@ -241,7 +241,7 @@ pub fn find_extended_version(rows: &[Value], meta: &Value) -> Option<Value> {
 
     // pool = cands + meta (meta always in the pool; py appends it unconditionally)
     let mut best: Option<(&Value, u8, i64, i64)> = None;
-    for r in cands.iter().map(|r| *r).chain(std::iter::once(meta)) {
+    for r in cands.iter().copied().chain(std::iter::once(meta)) {
         let rank = mix_rank(
             r.get("mix_name")
                 .and_then(Value::as_str)
@@ -308,7 +308,7 @@ fn truthy(v: Option<&Value>) -> bool {
         None => false,
         Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map_or(false, |f| f != 0.0),
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
         Some(Value::String(s)) => !s.is_empty(),
         _ => true,
     }
@@ -415,12 +415,11 @@ pub fn tagging(meta: &Value) -> Tags {
     if camelot.is_empty() {
         let num = key_obj.and_then(|k| k.get("camelot_number"));
         let letter = key_obj.and_then(|k| k.get("camelot_letter"));
-        if !num.map_or(true, Value::is_null) && truthy(letter) {
-            if let (Some(n), Some(l)) = (num.and_then(Value::as_i64), letter.and_then(Value::as_str))
+        if !num.is_none_or(Value::is_null) && truthy(letter)
+            && let (Some(n), Some(l)) = (num.and_then(Value::as_i64), letter.and_then(Value::as_str))
             {
                 camelot = format!("{n}{l}");
             }
-        }
     }
     let key_name = key_obj
         .and_then(|k| k.get("name"))
@@ -734,14 +733,14 @@ pub fn has_attached_picture(path: &Path) -> bool {
         }),
         "m4a" | "mp4" => std::fs::File::open(path).ok().map(|mut f| {
             Mp4File::read_from(&mut f, ParseOptions::new()).map(|mp4| {
-                mp4.ilst().map_or(false, |ilst| {
-                    ilst.pictures().map_or(false, |mut it| it.next().is_some())
+                mp4.ilst().is_some_and(|ilst| {
+                    ilst.pictures().is_some_and(|mut it| it.next().is_some())
                 })
             })
         }),
         _ => None, // py: else → False
     };
-    parsed.map_or(false, |r| r.unwrap_or(false))
+    parsed.is_some_and(|r| r.unwrap_or(false))
 }
 
 // ---------------------------------------------------------------------------

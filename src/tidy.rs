@@ -865,11 +865,10 @@ fn fix_one(
         return Ok(None); // py 2547–2548
     };
     let joined = new.join(", ");
-    if let Some(g) = &got {
-        if g.trim() == joined {
+    if let Some(g) = &got
+        && g.trim() == joined {
             return Ok(None); // py 2550–2551 — a second pass is a no-op
         }
-    }
     let fix = ArtistFix {
         file: path.to_path_buf(),
         old: got.unwrap_or_default(),
@@ -1214,13 +1213,11 @@ pub struct UncensorCounts {
 /// to its filename stem. Used for the no-clean opt-out matching (the same
 /// string the preview review listed).
 fn file_title(path: &Path) -> String {
-    if let Ok(Some(b)) = open_box(path) {
-        if let Some(t) = b.read_title_opt() {
-            if !t.trim().is_empty() {
+    if let Ok(Some(b)) = open_box(path)
+        && let Some(t) = b.read_title_opt()
+            && !t.trim().is_empty() {
                 return t;
             }
-        }
-    }
     path.file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default()
@@ -1335,8 +1332,8 @@ pub fn apply_uncensor_plan(plans: &mut [UncensorPlan]) -> (UncensorCounts, Vec<U
                 continue;
             }
         }
-        if ent.action == UncensorAction::Rename {
-            if let Some(new) = &ent.new {
+        if ent.action == UncensorAction::Rename
+            && let Some(new) = &ent.new {
                 let safe = safe_stem(new);
                 let target = path
                     .parent()
@@ -1365,7 +1362,6 @@ pub fn apply_uncensor_plan(plans: &mut [UncensorPlan]) -> (UncensorCounts, Vec<U
                     }
                 }
             }
-        }
         ent.final_path = Some(path);
         c.tagged += 1;
     }
@@ -1429,7 +1425,7 @@ pub fn tidy_run(
         .collect();
     // py 1404–1409: tidy scope = fresh PLUS snapshot paths this run replaced
     // mid-flight (a deleted-and-re-downloaded track keeps its pre-run key).
-    let fresh_set: BTreeSet<String> = fresh.iter().map(|p| norm_key(&p)).collect();
+    let fresh_set: BTreeSet<String> = fresh.iter().map(|p| norm_key(p)).collect();
     let mut tidy_scope = fresh.clone();
     for p in redownloaded_files(before, run_start) {
         if !fresh_set.contains(&norm_key(&p)) {
@@ -1802,7 +1798,7 @@ mod tests {
                 ("artist", "Dennis Ferrer"),
             ],
         );
-        let (n, plan) = fix_artist_tags(&[v.clone()], true);
+        let (n, plan) = fix_artist_tags(std::slice::from_ref(&v), true);
         assert_eq!(n, 0);
         assert!(plan.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -2033,7 +2029,7 @@ mod tests {
                 ("tracknumber", "1"),
             ],
         );
-        assert_eq!(tidy_tags(&[p.clone()]), 1);
+        assert_eq!(tidy_tags(std::slice::from_ref(&p)), 1);
         let keys = flac_keys(&p);
         assert!(keys.contains(&"title".to_string()));
         assert!(keys.contains(&"artist".to_string()));
@@ -2058,7 +2054,7 @@ mod tests {
                 id3_frame("TALB", None, "Beatport"),
             ],
         );
-        assert_eq!(tidy_tags(&[p.clone()]), 1);
+        assert_eq!(tidy_tags(std::slice::from_ref(&p)), 1);
         let keys: Vec<String> = {
             let mut b = open_box(&p).unwrap().expect("mp3 box");
             b.keys()
@@ -2083,7 +2079,7 @@ mod tests {
         synth_flac(&p, &[("title", "Sound Of Law"), ("artist", "Blame")]);
         // Dry run first: the proposal is recorded and the file stays put
         // (py 2552–2556 — only the dry branch appends to the plan).
-        let (nd, plan) = fix_artist_tags(&[p.clone()], true);
+        let (nd, plan) = fix_artist_tags(std::slice::from_ref(&p), true);
         assert_eq!(nd, 1);
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].old, "Blame");
@@ -2091,7 +2087,7 @@ mod tests {
         let b = open_box(&p).unwrap().unwrap();
         assert_eq!(b.read_artist().as_deref(), Some("Blame")); // untouched
         // Live run: repaired and verified on reopen.
-        let (n, _) = fix_artist_tags(&[p.clone()], false);
+        let (n, _) = fix_artist_tags(std::slice::from_ref(&p), false);
         assert_eq!(n, 1);
         let b = open_box(&p).unwrap().unwrap();
         assert_eq!(b.read_artist().as_deref(), Some("Blame, Dennis Ferrer"));

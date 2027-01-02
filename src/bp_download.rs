@@ -89,7 +89,7 @@ use crate::tags::{
     artist_names, build_filename, find_extended_version, has_attached_picture, safe_name,
     tag_file, tagging, track_title,
 };
-use crate::tools::{find_ffmpeg, find_ffprobe, ffprobe_report, probe_line};
+use crate::tools::{find_ffmpeg, find_ffprobe, ffprobe_report, probe_line, tool_tmp};
 
 // ---------------------------------------------------------------------------
 // constants (pe 68-92 / bpe 99-126)
@@ -1001,6 +1001,10 @@ enum FetchErr {
 /// branch's `e.__class__.__name__: e` pair is one String inside
 /// `StreamErr::Transport`; py's per-attempt `open(dest, "wb")` truncation
 /// is `get_to`'s create-truncate.
+///
+/// 8 args: py's is a ProClient method (self + 7); Rust flattens the client
+/// pair, and every parameter earns its place.
+#[allow(clippy::too_many_arguments)]
 fn pro_fetch_stream(
     http: &Http,
     client: &ProClient,
@@ -1639,24 +1643,28 @@ struct FfOut {
 }
 
 fn run_ffmpeg(exe: &Path, args: &[&str], timeout: Duration) -> std::io::Result<FfOut> {
+    // stderr to a temp FILE, not a pipe - same wedge class as run_captured:
+    // a wait_with_output after try_wait blocks on pipe handles a live
+    // grandchild can hold past any deadline. stdout has no FfOut twin, so
+    // it goes to null.
+    let err_f = tool_tmp("ff_err");
     let mut child = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&err_f)?)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     let deadline = std::time::Instant::now() + timeout;
-    loop {
+    let mut code = None;
+    let timed_out = loop {
         if let Some(status) = child.try_wait()? {
-            let out = child.wait_with_output()?;
-            return Ok(FfOut {
-                code: status.code(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                timed_out: false,
-            });
+            code = status.code();
+            break false;
         }
         if std::time::Instant::now() >= deadline {
+            // tree-kill: a grandchild can outlive the direct child; /T takes
+            // the whole tree down so the file locks release too.
             let pid = child.id();
             let _ = Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -1665,15 +1673,18 @@ fn run_ffmpeg(exe: &Path, args: &[&str], timeout: Duration) -> std::io::Result<F
                 .stderr(Stdio::null())
                 .status();
             let _ = child.kill();
-            let out = child.wait_with_output()?;
-            return Ok(FfOut {
-                code: None,
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                timed_out: true,
-            });
+            let _ = child.wait();
+            break true;
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
+    };
+    let stderr = fs::read_to_string(&err_f).unwrap_or_default();
+    let _ = fs::remove_file(&err_f);
+    Ok(FfOut {
+        code,
+        stderr,
+        timed_out,
+    })
 }
 
 /// py `hls_download` (1191-1238): master playlist -> best rendition ->

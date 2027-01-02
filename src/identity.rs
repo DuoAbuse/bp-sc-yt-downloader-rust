@@ -5,10 +5,10 @@
 //!
 //! Ports: `_norm_title` + `_IDENTITY_TRANSLATE`, `_identity_tokens`,
 //! `_same_song` + `AUTHOR_STOPWORDS`, `EDIT_WORDS` + `_EDIT_GROUP` +
-//! `_drop_edit_only_groups`, `FAMILY` + `_named_remix_groups`, `_ARTIST_SPLIT`
-//! + `_artist_aliases`, `_tokens_in`, `_credit_in`, `_is_own_channel`,
-//! `VERSION_QUALIFIERS` + `_missing_version_qualifier`, and the full
-//! `yt_match_candidate` scorer.
+//! `_drop_edit_only_groups`, `FAMILY` + `_named_remix_groups`,
+//! `_ARTIST_SPLIT` + `_artist_aliases`, `_tokens_in`, `_credit_in`,
+//! `_is_own_channel`, plus `VERSION_QUALIFIERS` +
+//! `_missing_version_qualifier`, and the full `yt_match_candidate` scorer.
 //!
 //! # Deliberate deviations from the Python (documented at use sites)
 //!
@@ -396,7 +396,7 @@ pub const VERSION_QUALIFIERS: &[&str] = &[
 ];
 
 fn in_words(w: &str, list: &[&str]) -> bool {
-    list.iter().any(|e| *e == w)
+    list.contains(&w)
 }
 
 // ---------------------------------------------------------------------------
@@ -701,7 +701,7 @@ pub struct ScoredCandidate {
 
 /// Python truthiness for `sc_dur and cd` — None AND 0.0 are falsy.
 fn truthy(v: Option<f64>) -> bool {
-    v.map_or(false, |x| x != 0.0)
+    v.is_some_and(|x| x != 0.0)
 }
 
 /// Best YouTube search candidate for a SoundCloud title.
@@ -823,7 +823,7 @@ pub fn yt_match_candidate(
                 score += 0.10; // "X - Topic" auto-upload: adjacent, not personal
             } else {
                 score += if artist_channel { 0.25 } else { 0.20 };
-                if artist_channel && aliases.iter().any(|a| *a == ch_set) {
+                if artist_channel && aliases.contains(&ch_set) {
                     score += 0.10;
                 }
             }
@@ -881,7 +881,7 @@ pub fn yt_match_candidate(
         // extended mix should yield the extended one (the capped score alone
         // cannot tell them apart).
         let key = (score, if uploader_exact { 1 } else { 0 }, cd.unwrap_or(0.0));
-        if best_key.as_ref().map_or(true, |bk| key_gt(&key, bk)) {
+        if best_key.as_ref().is_none_or(|bk| key_gt(&key, bk)) {
             best = Some(i);
             best_score = score;
             best_key = Some(key);
@@ -990,7 +990,7 @@ mod tests {
                 })
                 .collect();
             let got: Vec<Vec<String>> =
-                named_remix_groups(input).iter().map(|g| sorted(g)).collect();
+                named_remix_groups(input).iter().map(sorted).collect();
             assert_eq!(got, expected, "named_remix_groups({input:?})");
         }
     }
@@ -1023,7 +1023,7 @@ mod tests {
                 })
                 .collect();
             let got: Vec<Vec<String>> =
-                artist_aliases(input).iter().map(|g| sorted(g)).collect();
+                artist_aliases(input).iter().map(sorted).collect();
             assert_eq!(got, expected, "artist_aliases({input:?})");
         }
     }

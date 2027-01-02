@@ -174,8 +174,8 @@ pub fn clean_entry_title(entry: &ScEntry) -> String {
             }
             i += 1;
         }
-        if let Some(i) = idx {
-            if i > 0 {
+        if let Some(i) = idx
+            && i > 0 {
                 let head: String = tb[..i].iter().collect();
                 let tail: String = tb[i + 4..].iter().collect();
                 let head = head.trim().to_string();
@@ -187,7 +187,6 @@ pub fn clean_entry_title(entry: &ScEntry) -> String {
                     t = head;
                 }
             }
-        }
     }
     t
 }
@@ -206,11 +205,10 @@ pub fn split_credit(title: &str) -> (String, String) {
             depth = (depth - 1).max(0);
         } else if depth == 0 && first.is_none() {
             // py: _DASH_RE.match(t, i) — anchored AT i.
-            if let Some(m) = dash_re().find_at(t, i) {
-                if m.start() == i {
+            if let Some(m) = dash_re().find_at(t, i)
+                && m.start() == i {
                     first = Some((m.start(), m.end()));
                 }
-            }
         }
     }
     let Some((s, e)) = first else {
@@ -759,8 +757,7 @@ fn tier_of(e: &Eval) -> MatchTier {
     if e.identity
         && ["full", "token", "title", "title_partial", "partial", "unknown"]
             .contains(&e.credit.as_str())
-    {
-        if e.title_exact && (e.duration != DurState::Near || e.author_ok) {
+        && e.title_exact && (e.duration != DurState::Near || e.author_ok) {
             // One-word title + unknown credit + a known SC author the row
             // side never mentions = the trivial-identity coincidence stack.
             if e.credit != "unknown"
@@ -771,7 +768,6 @@ fn tier_of(e: &Eval) -> MatchTier {
                 return MatchTier::Weak;
             }
         }
-    }
     // WEAK rule B': no identity + credit, but a LABELLED mismatch — a year
     // that disagrees, or two sides naming different edits of one song.
     if !e.identity
@@ -993,9 +989,9 @@ pub fn gate(entry: &ScEntry, candidates: &[Row], sc_dur: Option<f64>) -> GateRes
     // free, year-clean and duration-known; closest duration wins. 2.2.58:
     // the sibling must not be much SHORTER than the chosen mix.
     let mut swap_note: Option<String> = None;
-    if let Some(b) = best {
-        if let Some(sd) = sc_dur {
-            if !sc_asks_edit(&sc_title)
+    if let Some(b) = best
+        && let Some(sd) = sc_dur
+            && !sc_asks_edit(&sc_title)
                 && ["orig", "radio"].contains(&mix_kind(&b.row.mix_name))
             {
                 let br = &b.row;
@@ -1012,7 +1008,7 @@ pub fn gate(entry: &ScEntry, candidates: &[Row], sc_dur: Option<f64>) -> GateRes
                             && e.year != YearState::Mismatch
                             && e.row.duration.is_some()
                             && br_dur
-                                .map_or(true, |bd| e.row.duration.unwrap() >= bd - 15.0)
+                                .is_none_or(|bd| e.row.duration.unwrap() >= bd - 15.0)
                             && norm_title(&e.row.title).trim() == bt
                             && norm_title(&e.row.artist).trim() == ba
                     })
@@ -1021,8 +1017,8 @@ pub fn gate(entry: &ScEntry, candidates: &[Row], sc_dur: Option<f64>) -> GateRes
                     let dx = (x.row.duration.unwrap() - sd).abs();
                     let dy = (y.row.duration.unwrap() - sd).abs();
                     dx.partial_cmp(&dy).unwrap_or(Ordering::Equal)
-                }) {
-                    if pick.row.id != br.id {
+                })
+                    && pick.row.id != br.id {
                         swap_note = Some(format!(
                             "Extended sibling '{}' preferred over '{}'",
                             if pick.row.mix_name.is_empty() {
@@ -1038,14 +1034,11 @@ pub fn gate(entry: &ScEntry, candidates: &[Row], sc_dur: Option<f64>) -> GateRes
                         ));
                         best = Some(pick);
                     }
-                }
             }
-        }
-    }
 
     // Edit mismatch: the SC title names an edit, the best BP row names a
     // different one, and nothing overlaps.
-    let edit_mm = best.map_or(false, |b| {
+    let edit_mm = best.is_some_and(|b| {
         b.remix == RemixState::Conflict && !b.sc_edit.is_empty() && !b.cand_edit.is_empty()
     });
 

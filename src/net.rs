@@ -261,7 +261,7 @@ impl Http {
         use std::io::{Read as _, Write as _};
         let mut req = self.agent.get(url);
         for (k, v) in headers {
-            req = req.set(*k, *v);
+            req = req.set(k, v);
         }
         let resp = match req.call() {
             Ok(r) => r,
