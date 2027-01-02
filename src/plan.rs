@@ -548,8 +548,7 @@ pub struct Plan {
     /// mock fallback.
     pub doc: Option<PlanDoc>,
     /// Per-row accepted state (pyw `_plan_conf`): BP rows and pending weak
-    /// default true; the phase-3 right-click toggle flips and reads it.
-    #[allow(dead_code)]
+    /// default true; the Download button reads it to split confirmed rows.
     pub conf: Vec<bool>,
 }
 
@@ -641,6 +640,7 @@ mod tests {
                 bpm: None,
                 url: "https://soundcloud.com/sant/bassface".into(),
                 drm: false,
+                ..Default::default()
             },
             source: Source::BpFlac,
             format: "flac".into(),

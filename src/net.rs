@@ -242,6 +242,74 @@ impl Http {
             body,
         })
     }
+
+    /// Streaming GET to a file (bpe `_fetch_to_file` 1099-1146 / pe
+    /// `_pro_fetch_stream` 536-618): 2xx -> dest created/truncated and filled
+    /// in 256 KiB reads with on_progress(done, content_length) after each
+    /// chunk; non-2xx -> whole body read back as the error detail (capped
+    /// ~2000 chars, callers re-extract via detail_from_body); mid-stream
+    /// failure -> Transport with the partial file left on disk for the caller
+    /// to rm (py's caller does the same). `dest`'s parent dir is the caller's
+    /// job (py's .part dance lives caller-side).
+    pub fn get_to(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        dest: &std::path::Path,
+        on_progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Streamed, StreamErr> {
+        use std::io::{Read as _, Write as _};
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.set(*k, *v);
+        }
+        let resp = match req.call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, resp)) => {
+                // non-2xx: headers + raw body back as data (pe's DAILY_CAP_RE
+                // reads the body off this, so nothing is thrown away)
+                let hdrs = resp_headers(&resp);
+                let mut body = String::new();
+                let mut r = resp.into_reader();
+                let _ = r.read_to_string(&mut body);
+                if body.chars().count() > 2000 {
+                    body = body.chars().take(2000).collect();
+                }
+                return Err(StreamErr::Status(code, hdrs, body));
+            }
+            Err(e) => return Err(StreamErr::Transport(e.to_string())),
+        };
+        let status = resp.status();
+        let hdrs = resp_headers(&resp);
+        let content_length = hdrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, v)| v.trim().parse::<u64>().ok());
+        let mut reader = resp.into_reader();
+        let mut file = std::fs::File::create(dest)
+            .map_err(|e| StreamErr::Transport(format!("{}: {e}", dest.display())))?;
+        let mut buf = [0u8; 262_144]; // py STREAM_CHUNK / bpe's 256 KiB reads
+        let mut done: u64 = 0;
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| StreamErr::Transport(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| {
+                StreamErr::Transport(format!("{}: {e}", dest.display()))
+            })?;
+            done += n as u64;
+            on_progress(done, content_length);
+        }
+        Ok(Streamed {
+            status,
+            headers: hdrs,
+            nbytes: done,
+            content_length,
+        })
+    }
 }
 
 /// One HTTP response with its headers kept. The `get_raw` & friends
@@ -298,6 +366,86 @@ pub struct Req<'a> {
     pub cookie: Option<&'a str>,
     /// Answer the 3xx as-is instead of following (the authorize hop).
     pub no_follow: bool,
+}
+
+// --------------------------------------------------------------------------
+// streaming GET-to-file (bpe _fetch_to_file 1099-1146 / pe _pro_fetch_stream
+// 536-618)
+// --------------------------------------------------------------------------
+
+/// A successful `Http::get_to`: status + every response header in wire
+/// order, bytes written, and the parsed Content-Length (py reads
+/// `int(resp.headers.get("Content-Length") or 0)` — absent means None here;
+/// an unparseable value also lands here).
+#[derive(Debug)]
+pub struct Streamed {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub nbytes: u64,
+    pub content_length: Option<u64>,
+}
+
+/// get_to failure. bpe's http_send never raises on HTTP status, so a non-2xx
+/// reply — status + headers + raw body text capped ~2000 chars — and
+/// transport failures both ride back as data.
+#[derive(Debug)]
+pub enum StreamErr {
+    /// Non-2xx: status + response headers + body detail.
+    Status(u16, Vec<(String, String)>, String),
+    /// Socket/read failure (the partial file stays on disk; callers rm it).
+    Transport(String),
+}
+
+impl StreamErr {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            StreamErr::Status(c, _, _) => Some(*c),
+            StreamErr::Transport(_) => None,
+        }
+    }
+
+    /// Case-insensitive header lookup on the Status variant (pe's 429 path
+    /// reads Retry-After off this).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        match self {
+            StreamErr::Transport(_) => None,
+            StreamErr::Status(_, hdrs, _) => hdrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str()),
+        }
+    }
+}
+
+impl std::fmt::Display for StreamErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StreamErr::Status(c, hdrs, detail) => {
+                write!(f, "HTTP {c}")?;
+                // Retry-After rides the display (pe's 429 handling honours it)
+                if let Some((_, v)) = hdrs
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                {
+                    write!(f, ": {v}")?;
+                }
+                write!(f, ": {}", if detail.is_empty() { "(no detail)" } else { detail })
+            }
+            StreamErr::Transport(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Wire-order (name, value) pairs off a ureq response, every value of
+/// repeated names kept — the same walk Http::request does.
+fn resp_headers(resp: &ureq::Response) -> Vec<(String, String)> {
+    let mut hdrs = Vec::new();
+    for name in resp.headers_names() {
+        for v in resp.all(&name) {
+            hdrs.push((name.clone(), v.to_string()));
+        }
+    }
+    hdrs
 }
 
 /// Percent-encode everything outside the unreserved set — Python's
@@ -366,5 +514,28 @@ mod tests {
     fn pct_encode_unreserved_only() {
         assert_eq!(pct_encode("aAbB0-9_.~"), "aAbB0-9_.~");
         assert_eq!(pct_encode("a b&c=d"), "a%20b%26c%3Dd");
+    }
+
+    #[test]
+    fn stream_err_header_and_display() {
+        let e = StreamErr::Status(
+            429,
+            vec![
+                ("Content-Type".to_string(), "text/html".to_string()),
+                ("Retry-After".to_string(), "30".to_string()),
+            ],
+            "daily cap reached".to_string(),
+        );
+        assert_eq!(e.status(), Some(429));
+        assert_eq!(e.header("retry-after"), Some("30")); // case-insensitive like Resp::header
+        assert_eq!(e.header("Content-Length"), None);
+        // Retry-After rides the display (pe's 429 handling reads it off the error)
+        assert_eq!(e.to_string(), "HTTP 429: 30: daily cap reached");
+        let t = StreamErr::Transport("connection reset".to_string());
+        assert_eq!(t.status(), None);
+        assert_eq!(t.header("retry-after"), None);
+        assert_eq!(t.to_string(), "connection reset");
+        let e2 = StreamErr::Status(403, vec![], String::new());
+        assert_eq!(e2.to_string(), "HTTP 403: (no detail)");
     }
 }

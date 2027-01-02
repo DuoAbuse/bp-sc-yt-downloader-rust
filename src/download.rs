@@ -23,6 +23,7 @@
 //! Progress, logs and the final result ride one [`RunMsg`] channel back to
 //! the GUI thread; cancel/pause are two [`AtomicBool`]s the buttons flip.
 
+#![allow(dead_code)] // RunResult parity fields; the GUI reads a subset
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -7,6 +7,17 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// pyw cfg["bp_quota"]: the PRO daily-quota counters the plan confirmed
+/// against - flac/aac counts plus the day they were counted on. The run
+/// writes it at start (policy base + the pending-confirmed BP rows' costs);
+/// the plan's quota gate reads it back.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct BpQuota {
+    pub flac: i64,
+    pub aac: i64,
+    pub day: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -37,6 +48,7 @@ pub struct Config {
     pub duration_tol_s: f64,
     pub bp_throttle_s: f64,
     pub beatport_redo_flac: bool,
+    pub bp_quota: BpQuota,
     // Title cleaning categories
     pub clean_freedl: bool,
     pub clean_premiere: bool,
@@ -81,6 +93,7 @@ impl Default for Config {
             duration_tol_s: 10.0,
             bp_throttle_s: 0.5,
             beatport_redo_flac: false,
+            bp_quota: BpQuota::default(),
             clean_freedl: true,
             clean_premiere: true,
             clean_credit: true,

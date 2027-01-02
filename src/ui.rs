@@ -13,13 +13,17 @@ use egui::{
 use crate::bp_auth;
 use crate::bp_client::{self, ProQuota};
 use crate::config::Config;
+use crate::download::{self, FailedItem, RunCtl, RunMsg, RunSource};
 use crate::links;
 use crate::matcher::{self, Batch};
 use crate::mock;
 use crate::model::{MatchTier, PlanRow, Platform};
 use crate::plan::Plan;
-use crate::routing::Routed;
+use crate::routing::{Quota, Routed};
+use crate::tidy::{retag_rename, AskItem};
 use crate::tools;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -305,6 +309,21 @@ pub struct App {
     startup_log: Arc<Mutex<Vec<(String, String)>>>,
     /// The routed rows behind the current plan (empty for the mock).
     routed: Vec<Routed>,
+    // ---- run state (pyw's Downloader.run + progress strip + asks)
+    /// A download run is in flight; run_rx carries its messages.
+    run_busy: bool,
+    run_rx: Option<mpsc::Receiver<RunMsg>>,
+    /// Cancel/pause flags shared with the run thread (None once it ends).
+    run_ctl: Option<RunCtl>,
+    /// Current track + 0..1 fraction for the progress strip.
+    prog_title: String,
+    prog_frac: Option<f64>,
+    /// Failed tracks from the last run - retryable verbatim.
+    failed: Vec<FailedItem>,
+    /// Uncensor chooser: the pending asks + per-ask choice (None = leave).
+    asks: Vec<AskItem>,
+    ask_choices: Vec<Option<usize>>,
+    ask_open: bool,
     // sign-in (streaming account) - the topbar pill toggles the popover
     signin_open: bool,
     signin_user: String,
@@ -447,6 +466,15 @@ impl App {
             busy: false,
             rx: None,
             routed: Vec::new(),
+            run_busy: false,
+            run_rx: None,
+            run_ctl: None,
+            prog_title: String::new(),
+            prog_frac: None,
+            failed: Vec::new(),
+            asks: Vec::new(),
+            ask_choices: Vec::new(),
+            ask_open: false,
             signin_open: false,
             signin_user: String::new(),
             signin_pass: String::new(),
@@ -532,6 +560,148 @@ impl App {
         }
         self.accepted = true;
         self.log("ok", &format!("[plan] {n} weak rejected - SC fallback"));
+    }
+
+    /// Verbatim replay of the last run's failures (pyw's failed-row
+    /// retry): the routed rows carry everything the workers need.
+    fn retry_failed(&mut self) {
+        let items: Vec<Routed> = self
+            .failed
+            .iter()
+            .filter_map(|f| f.routed.clone())
+            .collect();
+        self.log(
+            "info",
+            &format!("[run] retrying {} failed track(s)", items.len()),
+        );
+        match tools::find_ytdlp() {
+            None => self.log(
+                "warn",
+                "[run] yt-dlp not found - the SC/YouTube lane needs it",
+            ),
+            Some(ytdlp) => {
+                self.start_run(RunSource::Verbatim(items), ytdlp, tools::find_ffmpeg())
+            }
+        }
+    }
+
+    /// Spawn the download worker (pyw `Downloader.run` + `_confirm_plan`
+    /// split + `_bp_worker`): the thread logs, ticks progress and sends
+    /// the final result through the channel; update() drains it.
+    fn start_run(&mut self, source: RunSource, ytdlp: PathBuf, ffmpeg: Option<PathBuf>) {
+        let (tx, rx) = mpsc::channel();
+        let ctl = RunCtl::new();
+        self.run_ctl = Some(ctl.clone());
+        self.run_rx = Some(rx);
+        self.run_busy = true;
+        self.prog_title.clear();
+        self.prog_frac = None;
+        self.failed.clear();
+        self.asks.clear();
+        self.ask_choices.clear();
+        self.ask_open = false;
+        let cfg = self.cfg.clone();
+        std::thread::spawn(move || {
+            let ff = ffmpeg.as_deref();
+            let _ = download::run(&cfg, &ytdlp, ff, source, &[], &ctl, tx);
+        });
+    }
+
+    /// pyw 12215-12343's uncensor popup: one section per ask (the file
+    /// + the token in its old title), radios to leave as is or pick a
+    /// candidate; Apply re-tags and renames each chosen file, the X /
+    /// "Leave all" keeps the applied (censor-fragment) title.
+    fn ask_modal(&mut self, ctx: &Context, pal: &Pal) {
+        if !self.ask_open {
+            return;
+        }
+        let mut open = self.ask_open;
+        let mut apply = false;
+        let mut leave_all = false;
+        egui::Window::new("uncensor asks")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                for (i, item) in self.asks.iter().enumerate() {
+                    let name = item
+                        .target
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| item.target.to_string_lossy().into_owned());
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(&name)
+                            .size(11.5)
+                            .color(pal.text)
+                            .monospace()
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new(format!("  {} in \"{}\"", item.ask.token, item.ask.title))
+                            .size(11.0)
+                            .color(pal.text2)
+                            .monospace(),
+                    );
+                    ui.radio_value(&mut self.ask_choices[i], None, "leave as is");
+                    for (j, cand) in item.ask.candidates.iter().enumerate() {
+                        ui.radio_value(&mut self.ask_choices[i], Some(j), cand);
+                    }
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let apply_btn = egui::Button::new(
+                        RichText::new("Apply choices")
+                            .size(11.5)
+                            .color(Color32::WHITE)
+                            .monospace(),
+                    )
+                    .fill(pal.accent)
+                    .min_size(Vec2::new(110.0, 26.0));
+                    if ui.add(apply_btn).clicked() {
+                        apply = true;
+                    }
+                    let leave_btn = egui::Button::new(
+                        RichText::new("Leave all").size(11.5).color(pal.text2).monospace(),
+                    )
+                    .fill(pal.band)
+                    .stroke(Stroke::new(1.0_f32, pal.line))
+                    .min_size(Vec2::new(90.0, 26.0));
+                    if ui.add(leave_btn).clicked() {
+                        leave_all = true;
+                    }
+                });
+            });
+        if apply {
+            // (base, token, candidate, target) per chosen ask - cloned so
+            // the apply loop can log without borrowing self.asks.
+            let picks: Vec<(String, String, String, PathBuf)> = self
+                .asks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    let j = self.ask_choices[i]?;
+                    let cand = item.ask.candidates.get(j)?;
+                    Some((
+                        item.base.clone(),
+                        item.ask.token.clone(),
+                        cand.clone(),
+                        item.target.clone(),
+                    ))
+                })
+                .collect();
+            for (base, token, cand, target) in picks {
+                let resolved = base.replace(&token, &match_case(&token, &cand));
+                let ok = retag_rename(&target, &resolved);
+                self.log(
+                    if ok { "ok" } else { "warn" },
+                    &format!("Uncensored: \"{base}\" \u{21d2} \"{resolved}\""),
+                );
+            }
+        }
+        self.ask_open = open && !apply && !leave_all;
     }
 
     /// Spawn the sign-in worker (the engine's login dance). "sign in"
@@ -671,6 +841,62 @@ impl eframe::App for App {
                     self.rx = None;
                     self.busy = false;
                     self.log("warn", "[plan] worker died without a plan");
+                }
+            }
+        }
+
+        // ------------------------------------------- download run worker poll
+        if let Some(rx) = self.run_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(m) => match m {
+                    RunMsg::Log(s) => {
+                        let tag = run_log_tag(&s);
+                        self.log(tag, &s);
+                    }
+                    RunMsg::Progress { title, frac } => {
+                        self.prog_title = title;
+                        self.prog_frac = Some(frac);
+                    }
+                    RunMsg::Finished(res) => {
+                        self.run_rx = None;
+                        self.run_ctl = None;
+                        self.run_busy = false;
+                        self.prog_title.clear();
+                        self.prog_frac = None;
+                        self.failed = res.failed;
+                        self.asks = res.asks;
+                        self.ask_choices = vec![None; self.asks.len()];
+                        if res.cancelled {
+                            self.log("warn", "[run] cancelled");
+                        } else if self.failed.is_empty() {
+                            self.log("ok", "[run] done - everything landed");
+                        } else {
+                            self.log(
+                                "warn",
+                                &format!("[run] done - {} track(s) failed", self.failed.len()),
+                            );
+                        }
+                        if !self.asks.is_empty() {
+                            self.ask_open = true;
+                            self.log(
+                                "info",
+                                &format!(
+                                    "[uncensor] {} ask(s) - pick replacements or leave them",
+                                    self.asks.len()
+                                ),
+                            );
+                        }
+                    }
+                },
+                Err(mpsc::TryRecvError::Empty) => {
+                    // keep the strip hot while the run streams
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.run_rx = None;
+                    self.run_ctl = None;
+                    self.run_busy = false;
+                    self.log("warn", "[run] worker died without a result");
                 }
             }
         }
@@ -1076,6 +1302,9 @@ impl eframe::App for App {
 
         // ------------------------------------------------------ central
         CentralPanelish::show(ctx, &pal, self);
+
+        // ------------------------------------------- uncensor ask modal
+        self.ask_modal(ctx, &pal);
     }
 }
 
@@ -1114,8 +1343,55 @@ impl CentralPanelish {
                 if dup > 0 {
                     pill_text(ui, x, cy, RichText::new(format!("{dup} dup")).size(11.0).color(pal.text2).monospace(), pal.band, Some(pal.line), 8.0);
                 }
-                // right: weak chip + buttons (right-anchored)
+                // right: download/retry + weak chip + buttons (right-anchored)
                 let mut right = pb.max.x - 12.0;
+                // rightmost: Download (greyed while a run is in flight;
+                // clicks are guarded) and Retry-failed when the last run
+                // left failures behind.
+                if !app.failed.is_empty() && !app.run_busy {
+                    let lbl = format!("Retry {} failed", app.failed.len());
+                    let wr2 = btn_w(ui, &lbl);
+                    right -= wr2;
+                    let (_, c2) = button_pill(ui, pal, right, cy, &lbl, pal.weak, "retry");
+                    if c2 {
+                        app.retry_failed();
+                        ctx.request_repaint();
+                    }
+                }
+                let dl = if app.run_busy {
+                    "downloading\u{2026}"
+                } else {
+                    "Download"
+                };
+                let wd = btn_w(ui, dl);
+                right -= wd;
+                let dl_col = if app.run_busy || app.busy || app.routed.is_empty() {
+                    pal.text3
+                } else {
+                    pal.accent
+                };
+                let (_, cd) = button_pill(ui, pal, right, cy, dl, dl_col, "download");
+                if cd && !app.run_busy && !app.busy && !app.routed.is_empty() {
+                    app.push_cfg();
+                    match tools::find_ytdlp() {
+                        None => app.log(
+                            "warn",
+                            "[run] yt-dlp not found - the SC/YouTube lane needs it",
+                        ),
+                        Some(ytdlp) => {
+                            let source = RunSource::Plan {
+                                routed: app.routed.clone(),
+                                conf: app.plan.conf.clone(),
+                                quota_used: Quota {
+                                    flac: app.cfg.bp_quota.flac,
+                                    aac: app.cfg.bp_quota.aac,
+                                },
+                            };
+                            app.start_run(source, ytdlp, tools::find_ffmpeg());
+                        }
+                    }
+                    ctx.request_repaint();
+                }
                 if weak > 0 {
                     let t = RichText::new(format!("{weak} weak")).size(11.0).color(pal.weak).monospace();
                     let w = measure(ui, t.clone()) + 16.0;
@@ -1215,12 +1491,17 @@ impl CentralPanelish {
                     }
                 }
 
-                // ---- compare strip
+                // ---- compare strip (the run's progress strip replaces
+                // it while a download is in flight)
                 let st = egui::Rect::from_min_max(
                     egui::pos2(all.min.x, tb.max.y + 2.0),
                     all.max,
                 );
-                paint_strip(ui, pal, st, rows.get(app.sel), app);
+                if app.run_busy {
+                    paint_run_strip(ui, pal, st, app);
+                } else {
+                    paint_strip(ui, pal, st, rows.get(app.sel), app);
+                }
             });
     }
 }
@@ -1390,6 +1671,119 @@ fn dur_w(cols: [f32; 9]) -> f32 {
 }
 
 // ------------------------------------------------------------ strip paint
+
+/// Tags an untagged run log line for the strip (run() sends plain
+/// strings; the strip colours by tag).
+fn run_log_tag(s: &str) -> &'static str {
+    let l = s.to_lowercase();
+    if l.starts_with("skipped") {
+        "skip"
+    } else if l.contains("fail")
+        || l.contains("error")
+        || l.contains("gave up")
+        || l.contains("interrupt")
+    {
+        "warn"
+    } else if l.starts_with("plan confirmed") || l.contains("tidy") {
+        "info"
+    } else {
+        "dl"
+    }
+}
+
+/// pyw 3639 `_match_case`: the chosen candidate takes the token's
+/// casing - an ALLCAPS token goes upper, a Capitalized one gets its
+/// first letter capped, anything else lowercases.
+fn match_case(token: &str, cand: &str) -> String {
+    let cased: Vec<char> = token.chars().filter(|c| c.is_alphabetic()).collect();
+    if !cased.is_empty() && cased.iter().all(|c| c.is_uppercase()) {
+        cand.to_uppercase()
+    } else if token.chars().next().is_some_and(|c| c.is_uppercase()) {
+        let mut it = cand.chars();
+        match it.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + it.as_str(),
+            None => String::new(),
+        }
+    } else {
+        cand.to_lowercase()
+    }
+}
+
+/// The compare strip's run-time face: current track + fraction bar with
+/// the cancel/pause controls right-anchored (pyw's progress strip).
+fn paint_run_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, app: &mut App) {
+    ui.painter().rect_filled(st, Rounding::same(8.0), pal.bg2);
+    ui.painter().rect_stroke(st, Rounding::same(8.0), Stroke::new(1.0_f32, pal.line));
+    let pad = 12.0;
+    let cy = st.center().y;
+    let x0 = st.min.x + pad;
+    let btn_area = 210.0;
+    let bar_w = (st.width() - pad * 2.0 - btn_area).max(80.0);
+    // track title
+    let title = if app.prog_title.is_empty() {
+        "starting\u{2026}"
+    } else {
+        app.prog_title.as_str()
+    };
+    paint_t(
+        ui,
+        x0,
+        cy - 18.0,
+        RichText::new(title).size(12.0).color(pal.text).monospace(),
+        st.width() - pad * 2.0 - btn_area,
+    );
+    // fraction bar
+    let bar = egui::Rect::from_min_size(egui::pos2(x0, cy + 2.0), Vec2::new(bar_w, 10.0));
+    ui.painter().rect_filled(bar, Rounding::same(5.0), pal.band);
+    ui.painter().rect_stroke(bar, Rounding::same(5.0), Stroke::new(1.0_f32, pal.line));
+    if let Some(f) = app.prog_frac {
+        let f = f.clamp(0.0, 1.0) as f32;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(bar.min, Vec2::new(bar_w * f, 10.0)),
+            Rounding::same(5.0),
+            pal.accent,
+        );
+        paint_t(
+            ui,
+            x0 + bar_w + 8.0,
+            cy + 7.0,
+            RichText::new(format!("{}%", (f * 100.0) as u32))
+                .size(10.5)
+                .color(pal.text3)
+                .monospace(),
+            46.0,
+        );
+    }
+    // controls, right-anchored
+    let mut rx = st.max.x - pad;
+    let wc = btn_w(ui, "Cancel");
+    rx -= wc;
+    let (_, cc) = button_pill(ui, pal, rx, cy, "Cancel", pal.red, "runcancel");
+    if cc {
+        if let Some(c) = app.run_ctl.as_ref() {
+            c.cancel.store(true, Ordering::Relaxed);
+        }
+        app.log("info", "[run] cancel requested");
+    }
+    rx -= 8.0;
+    let paused = app
+        .run_ctl
+        .as_ref()
+        .is_some_and(|c| c.paused.load(Ordering::Relaxed));
+    let (pl, pc) = if paused {
+        ("Resume", pal.green)
+    } else {
+        ("Pause", pal.weak)
+    };
+    let wp = btn_w(ui, pl);
+    rx -= wp;
+    let (_, cp) = button_pill(ui, pal, rx, cy, pl, pc, "runpause");
+    if cp {
+        if let Some(c) = app.run_ctl.as_ref() {
+            c.paused.fetch_xor(true, Ordering::Relaxed);
+        }
+    }
+}
 
 fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, app: &mut App) {
     let gap = 8.0;

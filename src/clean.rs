@@ -686,7 +686,7 @@ fn dash_rx() -> &'static Regex {
 
 /// Apply src's casing pattern to word: ALLCAPS -> ALLCAPS, Capitalized ->
 /// Capitalized, else lowercase.
-fn match_case(src: &str, word: &str) -> String {
+pub fn match_case(src: &str, word: &str) -> String {
     let letters: Vec<char> = src.chars().filter(|c| c.is_alphabetic()).collect();
     if letters.is_empty() {
         return word.to_string();

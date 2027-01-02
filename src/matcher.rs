@@ -54,7 +54,7 @@ pub struct Batch {
 /// first known Zen install root whose tree holds a cookies.sqlite. pyw
 /// persisted the resolved root in cfg; bpdl re-probes (same answer, no
 /// save path to drive).
-fn zen_profile_root() -> Option<PathBuf> {
+pub fn zen_profile_root() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for var in ["APPDATA", "LOCALAPPDATA"] {
         if let Ok(v) = std::env::var(var) {
@@ -171,9 +171,14 @@ fn sc_entry(sc: &ScClient, url: &str) -> ScEntry {
         isrc: meta.isrc,
         bpm: None,
         url: url.to_string(),
+        id: meta.id,
         // pyw: the yt-dlp flat entry carried the drm flag; here a resolve
         // miss IS the DRM/unresolvable case.
         drm: false, // set by the caller when the title stayed empty
+        // Flat paste: no playlist sub-folder, no per-playlist archive (the
+        // confirm split groups by (sub, arch); both are the pyw defaults).
+        sub: String::new(),
+        arch: None,
     }
 }
 
@@ -242,7 +247,7 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
                     });
                     continue;
                 };
-                let (title, dur, _id) = ytdlp_meta(exe, &l.url, cfg);
+                let (title, dur, id) = ytdlp_meta(exe, &l.url, cfg);
                 if title.is_empty() {
                     events.push((
                         "warn".into(),
@@ -253,6 +258,7 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
                     title,
                     duration: dur,
                     url: l.url.clone(),
+                    id: if id.is_empty() { None } else { Some(id) },
                     // a YouTube row extracts through yt-dlp, the pyw's
                     // sc_yt_expected mark.
                     drm: l.kind == LinkKind::YouTube,

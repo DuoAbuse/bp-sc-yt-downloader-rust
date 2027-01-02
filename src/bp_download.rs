@@ -67,6 +67,7 @@
 //! - `json.dumps(track)[:120]` in the no-id error uses `Value::to_string`
 //!   (compact separators instead of py's ", "/": ").
 
+#![allow(dead_code)] // the event contract is the tested seam; the orchestrator drives the hook cores
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};

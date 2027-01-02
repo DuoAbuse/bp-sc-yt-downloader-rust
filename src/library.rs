@@ -107,7 +107,7 @@ pub fn folder_stems(folder: &Path) -> BTreeMap<String, String> {
 }
 
 /// os.path.splitext: the last '.' that is not the very first character.
-fn split_ext(name: &str) -> (String, String) {
+pub fn split_ext(name: &str) -> (String, String) {
     let chars: Vec<char> = name.chars().collect();
     let cut = (1..chars.len()).rev().find(|&i| chars[i] == '.');
     match cut {

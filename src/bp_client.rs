@@ -36,6 +36,7 @@
 //!   topbar sign-in flow (`bp_auth::login`); an expired token without a
 //!   usable refresh degrades the lane with a note until sign-in.
 
+#![allow(dead_code)] // reply-parity fields; the Rust side reads a subset
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -511,6 +512,174 @@ impl StreamClient {
         )?;
         Ok(stream_extract(&obj))
     }
+
+    // -- download-phase API (bpe BeatportClient 532-723) -------------------
+
+    /// bpe `_bearer` 554-556: the Authorization value for LINK-mode calls.
+    pub fn bearer(&self) -> String {
+        self.bundle.bearer()
+    }
+
+    /// The UA the API calls carry (py _api_headers): the LINK bundle's own
+    /// when it has one, else the stream default. bpe's `_fetch_to_file`
+    /// retry headers ride the engine's UA the same way.
+    pub fn ua(&self) -> String {
+        if self
+            .bundle
+            .link_device_id
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        {
+            self.bundle
+                .user_agent
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(LINK_UA_FALLBACK)
+                .to_string()
+        } else {
+            STREAM_UA.to_string()
+        }
+    }
+
+    /// bpe `api_get` 568-585 with explicit params (the default empty-params
+    /// call sites pass `&[]`).
+    pub fn api_get(&mut self, path: &str, params: &[(&str, String)]) -> Result<Value, String> {
+        self.api_get_retried(path, params, false)
+    }
+
+    /// bpe `track` 596-597.
+    pub fn track(&mut self, tid: &str) -> Result<Value, String> {
+        self.api_get(&format!("/catalog/tracks/{tid}/"), &[])
+    }
+
+    /// bpe `stream_info` 602-603.
+    pub fn stream_info(&mut self, tid: &str) -> Result<Value, String> {
+        self.api_get(&format!("/catalog/tracks/{tid}/stream/"), &[])
+    }
+
+    /// bpe `download_info` 599-600, with the status carried instead of
+    /// collapsed: `resolve_download` 1148-1170 steps DOWN the quality ladder
+    /// on 403/404/402/409. Same 401 -> refresh -> retry-once dance as
+    /// api_get_retried; a transport failure rides as status 0 (py raises
+    /// BPError there, which the ladder doesn't catch either).
+    pub fn download_info(&mut self, tid: &str, quality: &str) -> Result<Value, ApiErr> {
+        self.download_info_retried(tid, quality, false)
+    }
+
+    fn download_info_retried(
+        &mut self,
+        tid: &str,
+        quality: &str,
+        retried_auth: bool,
+    ) -> Result<Value, ApiErr> {
+        self.throttle.wait();
+        let url = format!(
+            "{API_BASE}/catalog/tracks/{tid}/download/?quality={}",
+            net::pct_encode(quality)
+        );
+        let hdrs = self.api_headers();
+        let refs: Vec<(&str, &str)> = hdrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (status, body) = self
+            .http
+            .get_raw(&url, &refs)
+            .map_err(|e| ApiErr {
+                status: 0,
+                detail: e.to_string(),
+            })?;
+        if status == 401
+            && !retried_auth
+            && self
+                .bundle
+                .refresh_token
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+        {
+            let nb = refresh_bundle(&self.http, &self.bundle, &self.path).map_err(|e| ApiErr {
+                status: 401,
+                detail: format!("token expired and refresh failed: {e}"),
+            })?;
+            self.bundle = nb;
+            return self.download_info_retried(tid, quality, true);
+        }
+        if status >= 400 {
+            return Err(ApiErr {
+                status,
+                detail: detail_from_body(&body),
+            });
+        }
+        if body.trim().is_empty() {
+            return Ok(Value::Object(Map::new()));
+        }
+        serde_json::from_str(&body)
+            .map_err(|e| ApiErr {
+                status,
+                detail: format!("bad JSON: {e}"),
+            })
+    }
+
+    /// bpe `image_bytes` 707-722: url resolution via `image_url`, the Bearer
+    /// attempt first and the bare attempt second (py's `hdrs or None`); only
+    /// 200 + non-empty body counts, any other status falls through to None.
+    /// py's http_send RAISES on transport failure -> Err here.
+    pub fn image_bytes(&mut self, image: &Value, size: &str) -> Result<Option<Vec<u8>>, String> {
+        let url = match image_url(image, size) {
+            Some(u) => u,
+            None => return Ok(None),
+        };
+        let bearer = self.bearer();
+        for hdrs in [vec![("Authorization", bearer.as_str())], vec![]] {
+            match self.http.get_bytes(&url, &hdrs) {
+                Ok((200, body)) if !body.is_empty() => return Ok(Some(body)),
+                Ok(_) => {}
+                Err(net::NetErr::Transport(e)) => return Err(e),
+                Err(net::NetErr::Status(_, _)) => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// bpe `image_bytes` 707-722's url resolution: falsy -> None; dict -> the
+/// uri/url/uuid or-chain; the resolved value must be a non-empty string
+/// (py's isinstance check — a number is None, not str()'d); http* rides
+/// as-is, a bare id formats into the geo-media template (py percent-encodes
+/// nothing here).
+fn image_url(image: &Value, size: &str) -> Option<String> {
+    if !truthy(Some(image)) {
+        return None;
+    }
+    let resolved: Option<&Value> = match image {
+        Value::Object(_) => pick(&[gv(image, "uri"), gv(image, "url"), gv(image, "uuid")]),
+        other => Some(other),
+    };
+    let id = resolved.and_then(|v| v.as_str()).filter(|s| !s.is_empty())?;
+    Some(if id.starts_with("http") {
+        id.to_string()
+    } else {
+        format!("https://geo-media.beatport.com/image_size/{size}/{id}.jpg")
+    })
+}
+
+/// bpe `APIError` 136-142 minus the url: the download ladder only needs the
+/// status (403/404/402/409 step down) and the body detail.
+#[derive(Debug)]
+pub struct ApiErr {
+    pub status: u16,
+    pub detail: String,
+}
+
+impl std::fmt::Display for ApiErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "HTTP {}: {}",
+            self.status,
+            if self.detail.is_empty() { "(no detail)" } else { &self.detail }
+        )
+    }
 }
 
 /// Live-proven 2026-12-27: /catalog/search/ nests rows under "tracks"
@@ -572,7 +741,7 @@ impl ProClient {
     /// The session headers: json Content-Type/Accept + X-Client-Tab-Id +
     /// UA, plus the triple-send (Authorization + X-Session-Token) and the
     /// harvested cookie when a session file exists.
-    fn headers(&self) -> Vec<(String, String)> {
+    pub fn headers(&self) -> Vec<(String, String)> {
         let mut hdrs: Vec<(String, String)> = vec![
             ("Content-Type".to_string(), "application/json".to_string()),
             ("Accept".to_string(), "application/json".to_string()),
@@ -587,6 +756,14 @@ impl ProClient {
             hdrs.push(("Cookie".to_string(), format!("{SESSION_COOKIE}={c}")));
         }
         hdrs
+    }
+
+    /// pe 551's per-attempt `throttle(client.throttle_min)` gate for the
+    /// stream fetch: bp_download.rs calls this before every signed-stream
+    /// GET attempt so they share the client's politeness window (the
+    /// `throttle` field is private, hence the accessor).
+    pub fn wait_throttle(&self) {
+        self.throttle.wait();
     }
 
     /// pe me(): GET /api/account/me — the quota/plan source. Rides
@@ -646,6 +823,133 @@ impl ProClient {
             serde_json::from_str(&body).map_err(|e| format!("bad JSON: {e}"))?
         };
         Ok(pro_extract(&obj))
+    }
+
+    // -- download-phase PRO calls (pe ProClient 163-325) ---------------------
+
+    /// pe `sign_download` 261-263 + its consumer's field extraction
+    /// (`pro_download_track` 735-741): stream_url is required, format/job_id
+    /// ride along when present. Non-2xx -> ProErr::Api with the body detail.
+    pub fn sign_download(&self, tid: &str, fmt: &str, auto_fallback: bool) -> Result<Sign, ProErr> {
+        self.throttle.wait();
+        let url = format!("{PRO_BASE}/api/tracks/{tid}/sign-download");
+        let body = py_dumps(&json!({"format": fmt, "auto_fallback": auto_fallback}));
+        let hdrs = self.headers();
+        let refs: Vec<(&str, &str)> = hdrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (status, text) = self
+            .http
+            .post_json(&url, &body, &refs)
+            .map_err(|e| ProErr::Transport(e.to_string()))?;
+        if status >= 400 {
+            return Err(ProErr::Api {
+                status,
+                detail: detail_from_body(&text),
+                url,
+            });
+        }
+        let v: Value = serde_json::from_str(&text).map_err(|_| ProErr::Api {
+            status: 200,
+            detail: format!("sign-download reply is not JSON: {}", trunc200(&text)),
+            url: url.clone(),
+        })?;
+        sign_from_json(&v, 200, &url)
+    }
+
+    /// pe `artwork_bytes` 275-286: the proxy GET; artist/title ride only when
+    /// truthy (py omits the params otherwise). Any status >=400 ->
+    /// ProErr::Api with the body detail; the bytes ride back otherwise.
+    pub fn artwork_bytes(&self, url: &str, artist: &str, title: &str) -> Result<Vec<u8>, ProErr> {
+        self.throttle.wait();
+        let mut qs = format!("url={}", net::pct_encode(url));
+        if !artist.is_empty() {
+            qs.push_str(&format!("&artist={}", net::pct_encode(artist)));
+        }
+        if !title.is_empty() {
+            qs.push_str(&format!("&title={}", net::pct_encode(title)));
+        }
+        let full = format!("{PRO_BASE}/api/artwork/proxy?{qs}");
+        let hdrs = self.headers();
+        let refs: Vec<(&str, &str)> = hdrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (status, body) = self
+            .http
+            .get_bytes(&full, &refs)
+            .map_err(|e| ProErr::Transport(e.to_string()))?;
+        if status >= 400 {
+            return Err(ProErr::Api {
+                status,
+                detail: detail_from_body(&String::from_utf8_lossy(&body)),
+                url: full,
+            });
+        }
+        Ok(body)
+    }
+
+    /// pe `queue_add` 290-296: track_id is str(id or track_id or "") (a
+    /// number stringifies), every key always in the body (py's json.dumps
+    /// keeps the nulls).
+    pub fn queue_add(&self, track: &Value, fmt: &str, quality: &str) -> Result<(), ProErr> {
+        self.throttle.wait();
+        let url = format!("{PRO_BASE}/api/queue/add");
+        let raw = |k: &str| track.get(k).cloned().unwrap_or(Value::Null);
+        let body = json!({
+            "track_id": vstr(pick(&[gv(track, "id"), gv(track, "track_id")])),
+            "title": raw("title"),
+            "artist": raw("artist"),
+            "label": raw("label"),
+            "format": fmt,
+            "quality": quality,
+            "clear_completed": false,
+        });
+        self.post_empty(&url, &body)
+    }
+
+    /// pe `queue_control` 298-303: {"action": action} + job_id when truthy +
+    /// the extra key/values.
+    pub fn queue_control(
+        &self,
+        action: &str,
+        job_id: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<(), ProErr> {
+        self.throttle.wait();
+        let url = format!("{PRO_BASE}/api/queue/control");
+        let mut map = Map::new();
+        map.insert("action".to_string(), json!(action));
+        if !job_id.is_empty() {
+            map.insert("job_id".to_string(), json!(job_id));
+        }
+        for (k, v) in extra {
+            map.insert((*k).to_string(), json!(*v));
+        }
+        self.post_empty(&url, &Value::Object(map))
+    }
+
+    /// The queue POSTs' shared tail: 2xx -> Ok(()), >=400 -> ProErr::Api with
+    /// the body detail, transport -> ProErr::Transport.
+    fn post_empty(&self, url: &str, body: &Value) -> Result<(), ProErr> {
+        let hdrs = self.headers();
+        let refs: Vec<(&str, &str)> = hdrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (status, text) = self
+            .http
+            .post_json(url, &py_dumps(body), &refs)
+            .map_err(|e| ProErr::Transport(e.to_string()))?;
+        if status >= 400 {
+            return Err(ProErr::Api {
+                status,
+                detail: detail_from_body(&text),
+                url: url.to_string(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -755,6 +1059,112 @@ fn trunc200(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+// --------------------------------------------------------------------------
+// download-phase errors + sign parsing (pe ProApiError 100-106)
+// --------------------------------------------------------------------------
+
+/// pe `ProApiError` 100-106 minus the obj: status + detail + the request
+/// url. Transport failures (http_send raising) ride the other variant.
+#[derive(Debug)]
+pub enum ProErr {
+    /// API answered with an error: status + detail + the request url.
+    Api {
+        status: u16,
+        detail: String,
+        url: String,
+    },
+    /// Socket/read failure (pe's http_send raise).
+    Transport(String),
+}
+
+impl ProErr {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            ProErr::Api { status, .. } => Some(*status),
+            ProErr::Transport(_) => None,
+        }
+    }
+
+    /// py ProApiError.detail (a transport error's message is its detail).
+    pub fn detail(&self) -> &str {
+        match self {
+            ProErr::Api { detail, .. } => detail,
+            ProErr::Transport(e) => e,
+        }
+    }
+}
+
+impl std::fmt::Display for ProErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProErr::Api { status, detail, .. } => write!(
+                f,
+                "HTTP {status}: {}",
+                if detail.is_empty() { "(no detail)" } else { detail }
+            ),
+            ProErr::Transport(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// pe `sign_download`'s reply, pre-extracted: pe 261-263 returns the raw obj
+/// and `pro_download_track` 735-741 reads exactly these three fields. The
+/// two notice fields ride for the downgrade-log tail (pe 770-773) and the
+/// result dict's src.sign (pe 809-812); the pro lane (bp_download.rs)
+/// consumes them.
+#[derive(Debug)]
+pub struct Sign {
+    pub stream_url: String,
+    pub format: Option<String>,
+    pub job_id: Option<String>,
+    /// pe result `src.sign.quality_downgraded` (the pro lane's outcome feed).
+    pub quality_downgraded: Option<String>,
+    /// pe result `src.sign.migration_notice` - the "  downgraded ... - %s"
+    /// log tail at pe 770-773.
+    pub migration_notice: Option<String>,
+}
+
+/// pe 735-741's extraction, seam-separated for tests: stream_url must be a
+/// truthy string (the consumer errors with the body dump otherwise),
+/// format/job_id come off as optional non-empty strings.
+fn sign_from_json(v: &Value, status: u16, url: &str) -> Result<Sign, ProErr> {
+    let fail = |detail: String| ProErr::Api {
+        status,
+        detail,
+        url: url.to_string(),
+    };
+    let obj = match v.as_object() {
+        Some(o) => o,
+        None => {
+            return Err(fail(format!(
+                "sign-download returned a non-object: {}",
+                py_dumps(v)
+            )))
+        }
+    };
+    let stream_url = vstr(obj.get("stream_url"));
+    if stream_url.is_empty() {
+        // pe 738-741: "sign-download (%s) returned no stream_url: %s" (dump [:200])
+        return Err(fail(format!(
+            "sign-download returned no stream_url: {}",
+            trunc200(&py_dumps(v))
+        )));
+    }
+    let opt = |k: &str| {
+        obj.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    Ok(Sign {
+        stream_url,
+        format: opt("format"),
+        job_id: opt("job_id"),
+        quality_downgraded: opt("quality_downgraded"),
+        migration_notice: opt("migration_notice"),
+    })
 }
 
 // --------------------------------------------------------------------------
@@ -874,7 +1284,7 @@ pub struct ProQuota {
 
 /// pe._plan_from_me: account plan_tier / plan / subscription.tier,
 /// lower-cased; "demo" when none is a non-empty string.
-fn plan_from_me(me: &Value) -> String {
+pub fn plan_from_me(me: &Value) -> String {
     let acct = me.get("account").and_then(Value::as_object);
     let sub = acct
         .and_then(|a| a.get("subscription"))
@@ -2040,5 +2450,95 @@ mod tests {
         assert_eq!(raw["tab_id"], json!("ab"));
         assert_eq!(raw["cookie"], json!("new"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // -- download-phase plumbing ---------------------------------------------
+
+    #[test]
+    fn api_err_display() {
+        let e = ApiErr {
+            status: 403,
+            detail: "forbidden".to_string(),
+        };
+        assert_eq!(e.to_string(), "HTTP 403: forbidden");
+        let e2 = ApiErr {
+            status: 404,
+            detail: String::new(),
+        };
+        assert_eq!(e2.to_string(), "HTTP 404: (no detail)");
+    }
+
+    #[test]
+    fn pro_err_accessors() {
+        let a = ProErr::Api {
+            status: 429,
+            detail: "daily cap".to_string(),
+            url: "https://u".to_string(),
+        };
+        assert_eq!(a.status(), Some(429));
+        assert_eq!(a.detail(), "daily cap");
+        assert_eq!(a.to_string(), "HTTP 429: daily cap");
+        let t = ProErr::Transport("io error".to_string());
+        assert_eq!(t.status(), None);
+        assert_eq!(t.detail(), "io error");
+        assert_eq!(t.to_string(), "io error");
+    }
+
+    #[test]
+    fn sign_from_json_extraction() {
+        let v = json!({"stream_url": "/dl/x.flac", "format": "FLAC", "job_id": "job1", "extra": 1});
+        let s = sign_from_json(&v, 200, "https://u").unwrap();
+        assert_eq!(s.stream_url, "/dl/x.flac");
+        assert_eq!(s.format.as_deref(), Some("FLAC"));
+        assert_eq!(s.job_id.as_deref(), Some("job1"));
+        // format/job_id absent or empty -> None
+        let s2 =
+            sign_from_json(&json!({"stream_url": "https://u/f", "format": ""}), 200, "https://u")
+                .unwrap();
+        assert_eq!(s2.format, None);
+        assert_eq!(s2.job_id, None);
+        // missing/empty/null stream_url -> the pe 738-741 error
+        for bad in [json!({}), json!({"stream_url": ""}), json!({"stream_url": null})] {
+            let e = sign_from_json(&bad, 200, "https://u").unwrap_err();
+            assert_eq!(e.status(), Some(200));
+            assert!(e.detail().contains("no stream_url"), "{}", e.detail());
+        }
+        // non-object body -> the non-object error
+        let e = sign_from_json(&json!("x"), 200, "https://u").unwrap_err();
+        assert!(e.detail().contains("non-object"), "{}", e.detail());
+    }
+
+    #[test]
+    fn image_url_resolution() {
+        let g = |v: Value| image_url(&v, "92");
+        // dict: uri wins, then url, then uuid (py's or-chain)
+        assert_eq!(
+            g(json!({"uri": "a", "url": "b", "uuid": "c"})).as_deref(),
+            Some("https://geo-media.beatport.com/image_size/92/a.jpg")
+        );
+        assert_eq!(
+            g(json!({"url": "b", "uuid": "c"})).as_deref(),
+            Some("https://geo-media.beatport.com/image_size/92/b.jpg")
+        );
+        assert_eq!(
+            g(json!({"uuid": "c"})).as_deref(),
+            Some("https://geo-media.beatport.com/image_size/92/c.jpg")
+        );
+        // http* rides as-is
+        assert_eq!(
+            g(json!({"uri": "https://x/y.jpg"})).as_deref(),
+            Some("https://x/y.jpg")
+        );
+        // bare string value
+        assert_eq!(
+            g(json!("abc")).as_deref(),
+            Some("https://geo-media.beatport.com/image_size/92/abc.jpg")
+        );
+        // falsy / empty / non-str (py's isinstance check) -> None
+        assert_eq!(g(json!({})), None);
+        assert_eq!(g(json!({"uri": ""})), None);
+        assert_eq!(g(json!(null)), None);
+        assert_eq!(g(json!(123)), None);
+        assert_eq!(g(json!([])), None);
     }
 }

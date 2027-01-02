@@ -1,6 +1,8 @@
 //! Core data model: platforms, tracks, plan rows, match tiers.
 #![allow(dead_code)] // Track/MatchTier helpers wired up in phase 2
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -86,9 +88,18 @@ pub struct ScEntry {
     pub isrc: String,
     pub bpm: Option<f64>,
     pub url: String,
+    /// api-v2 track id (SC resolve); None for BP/YT links without one.
+    /// pyw's `_SC_PM` per-URL id, carried on the entry for the compare
+    /// strip's cover slot and the download run loop.
+    pub id: Option<String>,
     /// pyw entry["drm"]: a DRM YouTube URL — the SC row it lands on expects
     /// a SC→YT delivery (sc_yt_expected).
     pub drm: bool,
+    /// pyw ent["sub"]: the playlist sub-folder the entry was extracted with
+    /// ("" flat). The confirm split groups SC jobs by (folder, sub).
+    pub sub: String,
+    /// pyw ent["arch"]: archive.txt inside sub, None for the flat root.
+    pub arch: Option<PathBuf>,
 }
 
 /// Canonical Beatport candidate row — both lanes normalise to this (bp_match
