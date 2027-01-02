@@ -1135,47 +1135,12 @@ impl eframe::App for App {
                 // quota, sign-in, ghost, theme.
                 let mut x = rect.min.x + 14.0;
                 // lane ghost + sign-in status (the ghost paints at the END
-                // of the strip - see below)
+                // of the strip, sized to the space left of the theme pin)
                 let mut ghost = bp_client::lane_status(&self.cfg.lane);
                 if !self.signin_status.is_empty() {
                     ghost.push_str("  ");
                     ghost.push_str(&self.signin_status);
                 }
-                // The ghost is the one lane-dependent width in the strip:
-                // the my-streaming status is short (~128 px), the pro
-                // status runs to the 210 px cap. The ghost gets a FIXED
-                // slot: always reserve GHOST_SLOT px, truncate the string
-                // into it (pyw's _fit_px; paint_t's Extend galley paints
-                // through its max_w instead of truncating, so cut
-                // word-safe here, at the last space whose prefix +
-                // ellipsis still fits). It paints LAST, so every block
-                // before it - seg, quota, sign-in - lands at the same x
-                // in every lane.
-                const GHOST_SLOT: f32 = 210.0;
-                if measure(ui, RichText::new(ghost.clone()).size(10.5).color(pal.text3).monospace())
-                    > GHOST_SLOT
-                {
-                    let bytes = ghost.as_bytes();
-                    let mut best = None;
-                    for i in (1..ghost.len()).rev() {
-                        if bytes[i] == b' ' {
-                            let cand = format!("{}…", &ghost[..i]);
-                            if measure(
-                                ui,
-                                RichText::new(cand.clone())
-                                    .size(10.5)
-                                    .color(pal.text3)
-                                    .monospace(),
-                            ) <= GHOST_SLOT
-                            {
-                                best = Some(cand);
-                                break;
-                            }
-                        }
-                    }
-                    ghost = best.unwrap_or_else(|| format!("{}…", &ghost[..20.min(ghost.len())]));
-                }
-                let gt = RichText::new(ghost).size(10.5).color(pal.text3).monospace();
                 // sign-in pill - toggles the popover
                 let signin = RichText::new(if self.signin_busy {
                     "Signing in..."
@@ -1245,10 +1210,38 @@ impl eframe::App for App {
                     }
                     cx += cw;
                 }
-                // the ghost closes the left cluster; the theme circle is
-                // the one right-anchored piece - the strip's right pin,
-                // 14 px in from the edge
-                paint_t(ui, x, cy, gt, GHOST_SLOT);
+                // the ghost closes the left cluster: it takes every pixel
+                // between the segment and the theme pin, truncated
+                // word-safe (paint_t's Extend galley paints through its
+                // max_w instead of truncating, so cut at the last space
+                // whose prefix + ellipsis still fits). The theme circle is
+                // the strip's right pin, 14 px in from the edge.
+                let gslot = ((rect.max.x - 54.0) - x).max(80.0);
+                if measure(ui, RichText::new(ghost.clone()).size(10.5).color(pal.text3).monospace())
+                    > gslot
+                {
+                    let bytes = ghost.as_bytes();
+                    let mut best = None;
+                    for i in (1..ghost.len()).rev() {
+                        if bytes[i] == b' ' {
+                            let cand = format!("{}…", &ghost[..i]);
+                            if measure(
+                                ui,
+                                RichText::new(cand.clone())
+                                    .size(10.5)
+                                    .color(pal.text3)
+                                    .monospace(),
+                            ) <= gslot
+                            {
+                                best = Some(cand);
+                                break;
+                            }
+                        }
+                    }
+                    ghost = best.unwrap_or_else(|| format!("{}…", &ghost[..20.min(ghost.len())]));
+                }
+                let gt = RichText::new(ghost).size(10.5).color(pal.text3).monospace();
+                paint_t(ui, x, cy, gt, gslot);
                 let theme_rect = egui::Rect::from_min_size(
                     egui::pos2(rect.max.x - 40.0, cy - 13.0),
                     Vec2::splat(26.0),
