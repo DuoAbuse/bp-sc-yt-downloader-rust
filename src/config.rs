@@ -51,6 +51,9 @@ pub struct Config {
     pub retry_rate_limited: bool,
     pub cookie_source: String, // zen | firefox | chrome | edge | file
     pub cookie_file: String,
+    /// The sc-gate-dl fork checkout (bun repo dir); empty = the promoted
+    /// default E:\Strata Workspace\Hypeddit (sc_gate::DEFAULT_REPO).
+    pub sc_gate_repo: String,
     // Routing & plan
     pub weak_edit_to_sc: bool,
     pub auto_confirm_weak: bool,
@@ -98,6 +101,7 @@ impl Default for Config {
             retry_rate_limited: true,
             cookie_source: "zen".into(),
             cookie_file: String::new(),
+            sc_gate_repo: String::new(),
             weak_edit_to_sc: true,
             auto_confirm_weak: false,
             beatport_aac_256: false,

@@ -1,6 +1,6 @@
 [package]
 name = "bpdl"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Beatport / SoundCloud / YouTube downloader - Rust rewrite of Beatport Downloader v2.3.15"
 

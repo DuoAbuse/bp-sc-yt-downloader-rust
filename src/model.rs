@@ -110,6 +110,11 @@ pub struct ScEntry {
     pub sub: String,
     /// pyw ent["arch"]: archive.txt inside sub, None for the flat root.
     pub arch: Option<PathBuf>,
+    /// The gate provider when the pasted URL is a gate address (Hypeddit,
+    /// Droploud, …) — stamped by the matcher from sc_gate::gate_provider.
+    /// Some(_) routes the row to the gate lane (sc-gate-dl CLI), unmetered:
+    /// no BP search, no quota, format "original".
+    pub gate: Option<String>,
 }
 
 /// Canonical Beatport candidate row — both lanes normalise to this (bp_match
@@ -188,6 +193,10 @@ pub struct PlanRow {
     pub why: String,
     pub tier: MatchTier,
     pub dup: bool,
+    /// The row is a gate address (sc-gate-dl lane): the from badge still
+    /// reads SoundCloud, the fate token says "gate", and the run delivers
+    /// through the fork's CLI instead of yt-dlp.
+    pub gate: bool,
     /// Compare-strip data (the detail strip under the table). The SC card's
     /// title is `before`; these are its sub-line and the BP card's lines.
     /// Empty `bp_title` = no BP candidate: the strip degrades to the as-is

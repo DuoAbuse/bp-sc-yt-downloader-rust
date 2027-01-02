@@ -172,6 +172,9 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
     if weak {
         bits.push(if conf { "weak".into() } else { "weak \u{2192} SC".into() });
     }
+    if r.source.is_gate() {
+        bits.push("gate".into());
+    }
     let (_nc, asks) = uncensor_title(&r.entry.title);
     if !asks.is_empty() {
         bits.push("? asks".into());
@@ -267,6 +270,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         "flac" => "FLAC",
         "aac" => "AAC",
         "best" => "MP3",
+        "original" => "ORIGINAL",
         _ => &r.format,
     }
     .to_string();
@@ -365,6 +369,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         why,
         tier: tier_of(r.tier),
         dup: is_dup,
+        gate: r.source.is_gate(),
         sc_sub,
         bp_title,
         bp_sub1,
@@ -463,6 +468,7 @@ fn entry_json(e: &ScEntry) -> Value {
         "bpm": e.bpm,
         "url": e.url,
         "drm": e.drm,
+        "gate": e.gate,
     })
 }
 
@@ -541,6 +547,7 @@ impl PlanDoc {
                 "bp_aac_pending": s.bp_aac_pending,
                 "sc": s.sc,
                 "sc_yt_expected": s.sc_yt_expected,
+                "sc_gate": s.gate,
                 "no_match": s.no_match,
                 "skipped": s.skipped,
                 "weak_pending": s.weak_pending,
@@ -596,15 +603,17 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Plan-bar chip counts: (bp, sc, yt, weak, dup) - the bp/sc/yt counts
-    /// are the DELIVERY breakdown (what the run downloads per platform).
-    pub fn counts(&self) -> (usize, usize, usize, usize, usize) {
+    /// Plan-bar chip counts: (bp, sc, yt, gate, weak, dup) - the bp/sc/yt
+    /// counts are the DELIVERY breakdown (what the run downloads per
+    /// platform); gate rows count as SC delivery AND carry the gate flag.
+    pub fn counts(&self) -> (usize, usize, usize, usize, usize, usize) {
         let bp = self.rows.iter().filter(|r| r.from == Platform::Beatport).count();
         let sc = self.rows.iter().filter(|r| r.from == Platform::SoundCloud).count();
         let yt = self.rows.iter().filter(|r| r.from == Platform::YouTube).count();
+        let gate = self.rows.iter().filter(|r| r.gate).count();
         let weak = self.rows.iter().filter(|r| r.tier.is_weak()).count();
         let dup = self.rows.iter().filter(|r| r.dup).count();
-        (bp, sc, yt, weak, dup)
+        (bp, sc, yt, gate, weak, dup)
     }
 
     /// Real plan: routed rows → table rows + document.
@@ -624,10 +633,15 @@ impl Plan {
     ) -> Self {
         let pol = Policy::from_cfg(cfg);
         // 2.2.69: any row with a Beatport match is decidable, so BP rows
-        // default accepted like pending weak ones.
+        // default accepted like pending weak ones; gate rows are decided
+        // up front (no match to confirm - the CLI walks the gate).
         let conf: Vec<bool> = routed
             .iter()
-            .map(|r| r.pending_confirm || r.source.label().starts_with("BP"))
+            .map(|r| {
+                r.pending_confirm
+                    || r.source.label().starts_with("BP")
+                    || r.source.is_gate()
+            })
             .collect();
         // 2.3.0: one folder-stem pass per plan, shared by every row's dup
         // probe (pyw caches stems per sub; phase 2 has one folder).
@@ -894,12 +908,43 @@ mod tests {
     }
 
     #[test]
+    fn plan_row_gate() {
+        let mut r = routed_basic();
+        r.entry.title = "droploud-gate-123".into();
+        r.entry.url = "https://www.droploud.com/track/123".into();
+        r.entry.gate = Some("droploud".into());
+        r.source = Source::ScGate;
+        r.format = "original".into();
+        r.tier = None;
+        r.reason = "gated droploud page \u{2192} gate-dl".into();
+        let p = plan_row(0, &r, true, false);
+        assert!(p.gate);
+        assert_eq!(p.from, Platform::SoundCloud);
+        assert_eq!(p.entry_plat, Platform::SoundCloud);
+        assert_eq!(p.fmt, "ORIGINAL");
+        assert_eq!(p.quota, "as-is"); // unmetered
+        assert!(p.fate.contains("gate"));
+        // build() defaults gate rows to accepted
+        let plan = Plan::build(
+            &[r],
+            &Config::default(),
+            Path::new("Z:\\nope"),
+            json!({}),
+            0,
+            &Quota::default(),
+        );
+        assert_eq!(plan.conf, vec![true]);
+        let (bp, sc, yt, gate, weak, dup) = plan.counts();
+        assert_eq!((bp, sc, yt, gate, weak, dup), (0, 1, 0, 1, 0, 0));
+    }
+
+    #[test]
     fn plan_build_counts() {
         let cfg = Config::default();
         let rows = vec![routed_basic()];
         let plan = Plan::build(&rows, &cfg, Path::new("Z:\\nope"), json!({}), 1, &Quota::default());
-        let (bp, sc, yt, weak, dup) = plan.counts();
-        assert_eq!((bp, sc, yt, weak, dup), (1, 0, 0, 0, 0));
+        let (bp, sc, yt, gate, weak, dup) = plan.counts();
+        assert_eq!((bp, sc, yt, gate, weak, dup), (1, 0, 0, 0, 0, 0));
         assert_eq!(plan.conf, vec![true]);
         assert!(plan.doc.is_some());
     }

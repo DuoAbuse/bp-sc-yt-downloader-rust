@@ -309,6 +309,21 @@ fn flat_entry(
     arch: Option<PathBuf>,
     events: &mut Vec<(String, String)>,
 ) -> ScEntry {
+    // A gate address inside a playlist: no resolve, no search - the CLI
+    // walks the gate at download time (defensive: gates are single links,
+    // but a flat playlist could in principle carry one).
+    if kind == LinkKind::ScGate {
+        let provider = crate::sc_gate::gate_provider(&fe.url).unwrap_or("gate");
+        events.push(("ok".into(), format!("{} - gated ({provider})", fe.url)));
+        return ScEntry {
+            title: url_slug(&fe.url),
+            url: fe.url.clone(),
+            gate: Some(provider.to_string()),
+            sub: sub.to_string(),
+            arch,
+            ..Default::default()
+        };
+    }
     if fe.url.contains("soundcloud.com") {
         let mut e = sc_entry(sc, &fe.url);
         if e.title.is_empty() {
@@ -374,6 +389,9 @@ fn sc_entry(sc: &ScClient, url: &str) -> ScEntry {
         // pyw: the yt-dlp flat entry carried the drm flag; here a resolve
         // miss IS the DRM/unresolvable case.
         drm: false, // set by the caller when the title stayed empty
+        // gate URLs never reach the SC resolve arm (links.rs classifies
+        // them ScGate first); the plan stamps `gate` on those entries.
+        gate: None,
         // Go+/date/artwork ride the resolve: plan-time SC→YT routing for
         // Go+ tracks, and the identity stamp on the YouTube copy.
         go_plus: meta.go_plus,
@@ -452,6 +470,20 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
         let sub = cfg.save_to.clone();
         let arch = Some(Path::new(&sub).join("archive.txt"));
         let mut entry = match l.kind {
+            LinkKind::ScGate => {
+                // A gate address: the title only exists after the CLI walks
+                // the gate - the URL slug is the placeholder, the envelope's
+                // title replaces it in the finished row. No resolve, no
+                // search, no yt-dlp probe.
+                let provider = crate::sc_gate::gate_provider(&l.url).unwrap_or("gate");
+                events.push(("ok".into(), format!("{} - gated ({provider})", l.url)));
+                ScEntry {
+                    title: url_slug(&l.url),
+                    url: l.url.clone(),
+                    gate: Some(provider.to_string()),
+                    ..Default::default()
+                }
+            }
             LinkKind::SoundCloud => {
                 let mut e = sc_entry(&sc, &l.url);
                 if e.title.is_empty() {
@@ -533,7 +565,9 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
     let mut searched = 0usize;
     for (i, e) in entries.iter().enumerate() {
         let idx = format!("{:03}", i + 1);
-        let will_search = !e.title.trim().is_empty() && pol.source_mode != "sc_only";
+        // gate entries never search: the CLI owns their delivery.
+        let will_search =
+            e.gate.is_none() && !e.title.trim().is_empty() && pol.source_mode != "sc_only";
         let res = if will_search {
             let mut log = |m: &str| events.push(("info".into(), m.to_string()));
             let r = bp_client::match_entry(cfg, e, &mut cache, Some(&mut log));
@@ -565,10 +599,15 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
     // ---- the tail line (pyw's plan log)
     let s = routing::summarize(&routed);
     let bp = s.bp_flac + s.bp_aac + s.bp_flac_pending + s.bp_aac_pending;
+    let gate_bit = if s.gate > 0 {
+        format!("gate {} \u{00b7} ", s.gate)
+    } else {
+        String::new()
+    };
     events.push((
         "ok".into(),
         format!(
-            "[plan] {} rows routed - BP {bp} \u{00b7} SC {} \u{00b7} YT {} \u{00b7} weak {} pending",
+            "[plan] {} rows routed - BP {bp} \u{00b7} {gate_bit}SC {} \u{00b7} YT {} \u{00b7} weak {} pending",
             routed.len(),
             s.sc,
             s.sc_yt_expected,

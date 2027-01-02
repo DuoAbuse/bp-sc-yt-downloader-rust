@@ -9,6 +9,9 @@ pub enum LinkKind {
     Beatport,
     SoundCloud,
     YouTube,
+    /// A gate address (Hypeddit/Droploud/…): the file only exists after a
+    /// browser walks the gate; sc_gate.rs drives the fork's CLI for these.
+    ScGate,
 }
 
 impl LinkKind {
@@ -20,6 +23,7 @@ impl LinkKind {
             LinkKind::Beatport => "bp",
             LinkKind::SoundCloud => "sc",
             LinkKind::YouTube => "yt",
+            LinkKind::ScGate => "gate",
         }
     }
 }
@@ -64,6 +68,11 @@ fn classify(url: &str) -> Option<LinkKind> {
         || host == "youtube-nocookie.com"
     {
         Some(LinkKind::YouTube)
+    } else if crate::sc_gate::is_gate_url(url) {
+        // the ten gate hosts (sc_gate.rs mirrors the fork's utils.ts
+        // patterns); www. is already stripped above, but gate_provider
+        // handles both forms on its own.
+        Some(LinkKind::ScGate)
     } else {
         None
     }
@@ -120,6 +129,24 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].url, "https://www.soundcloud.com/a/b");
         assert_eq!(got[1].kind, LinkKind::YouTube);
+    }
+
+    #[test]
+    fn gate_urls_classify() {
+        let got = parse_urls(
+            "https://www.droploud.com/track/abc123\n\
+             https://hypeddit.com/creator/track-slug\n\
+             https://gate.backyardmix.club/g/xyz\n\
+             https://hypeddit.com/pricing\n\
+             https://soundcloud.com/a/b",
+        );
+        // hypeddit.com/pricing is a static page, not a gate - dropped.
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].kind, LinkKind::ScGate);
+        assert_eq!(got[1].kind, LinkKind::ScGate);
+        assert_eq!(got[2].kind, LinkKind::ScGate);
+        assert_eq!(got[3].kind, LinkKind::SoundCloud);
+        assert_eq!(got[0].kind.label(), "gate");
     }
 
     #[test]

@@ -1429,7 +1429,7 @@ impl CentralPanelish {
             .show(ctx, |ui| {
                 let all = ui.available_rect_before_wrap();
                 let rows = app.plan.rows.clone();
-                let (bp, sc, yt, weak, dup) = app.plan.counts();
+                let (bp, sc, yt, gate, weak, dup) = app.plan.counts();
 
                 // ---- planbar
                 let pb = egui::Rect::from_min_size(all.min, Vec2::new(all.width(), PLANBAR_H));
@@ -1447,6 +1447,11 @@ impl CentralPanelish {
                 x += pill_text(ui, x, cy, RichText::new(format!("\u{25cf} {bp} beatport")).size(11.0).color(pal.bp).monospace(), pal.bp_dim, Some(pal.bp), 8.0) + 8.0;
                 x += pill_text(ui, x, cy, RichText::new(format!("\u{25cf} {sc} soundcloud")).size(11.0).color(pal.sc).monospace(), pal.sc_dim, Some(pal.sc), 8.0) + 8.0;
                 x += pill_text(ui, x, cy, RichText::new(format!("\u{25cf} {yt} youtube")).size(11.0).color(pal.yt).monospace(), pal.yt_dim, Some(pal.yt), 8.0) + 8.0;
+                if gate > 0 {
+                    // gated SC rows: the SC lane's colour - the delivery IS
+                    // a SoundCloud original, walked by the gate-dl CLI.
+                    x += pill_text(ui, x, cy, RichText::new(format!("\u{25cf} {gate} gated")).size(11.0).color(pal.sc).monospace(), pal.sc_dim, Some(pal.sc), 8.0) + 8.0;
+                }
                 if dup > 0 {
                     pill_text(ui, x, cy, RichText::new(format!("{dup} dup")).size(11.0).color(pal.text2).monospace(), pal.band, Some(pal.line), 8.0);
                 }
@@ -1486,6 +1491,21 @@ impl CentralPanelish {
                             "[run] yt-dlp not found - the SC/YouTube lane needs it",
                         ),
                         Some(ytdlp) => {
+                            // gate rows need the sc-gate-dl fork + bun; a
+                            // missing toolchain warns here and the run's
+                            // gate phase fails those rows into the retry
+                            // list rather than blocking the whole plan.
+                            let gate_rows = app.routed.iter().filter(|r| r.source.is_gate()).count();
+                            if gate_rows > 0 {
+                                if let Err(e) = crate::sc_gate::preflight(&app.cfg) {
+                                    app.log(
+                                        "warn",
+                                        &format!(
+                                            "[run] gate-dl unavailable for {gate_rows} gated row(s): {e}"
+                                        ),
+                                    );
+                                }
+                            }
                             let source = RunSource::Plan {
                                 routed: app.routed.clone(),
                                 conf: app.plan.conf.clone(),

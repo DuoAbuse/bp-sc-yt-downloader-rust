@@ -22,6 +22,7 @@ mod net;
 mod plan;
 mod routing;
 mod sc_client;
+mod sc_gate;
 mod tags;
 mod tidy;
 mod tools;

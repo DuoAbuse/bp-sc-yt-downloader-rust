@@ -187,6 +187,7 @@ pub fn run(
     // -- "Plan confirmed" line -----------------------------------------------
     let n_bp: usize = split.bp.iter().map(|j| j.rows.len()).sum();
     let n_sc: usize = split.sc.iter().map(|j| j.entries.len()).sum();
+    let n_gate: usize = split.gate.iter().map(|j| j.entries.len()).sum();
     let mut tail = String::new();
     if split.n_skip > 0 {
         tail += &format!(" ({} skipped)", split.n_skip);
@@ -195,7 +196,12 @@ pub fn run(
         tail += &format!(" ({} waiting)", split.n_wait);
     }
     send(&format!(
-        "Plan confirmed: {n_bp} Beatport + {n_sc} SoundCloud{tail}."
+        "Plan confirmed: {n_bp} Beatport + {n_sc} SoundCloud{}{tail}.",
+        if n_gate > 0 {
+            format!(" + {n_gate} gated")
+        } else {
+            String::new()
+        }
     ));
 
     // -- SoundCloud jobs (pyw's per-run worker loop) --------------------------
@@ -209,6 +215,15 @@ pub fn run(
         if c {
             cancelled = true;
             break;
+        }
+    }
+
+    // -- Gate phase (sc-gate-dl CLI; unmetered, after the SC jobs) ------------
+    if !cancelled && !split.gate.is_empty() {
+        let (gf, g_cancelled) = run_gate_jobs(&scfg, &split.gate, ctl, &tx);
+        failed.extend(gf);
+        if g_cancelled {
+            cancelled = true;
         }
     }
 
@@ -237,6 +252,7 @@ pub fn run(
 fn split_jobs(cfg: &Config, routed: &[Routed], conf: &[bool]) -> SplitOut {
     let mut sc: Vec<(String, Option<PathBuf>, Vec<Routed>)> = Vec::new();
     let mut bp: Vec<(String, Option<PathBuf>, Vec<Routed>)> = Vec::new();
+    let mut gate: Vec<(String, Option<PathBuf>, Vec<Routed>)> = Vec::new();
     let (mut n_skip, mut n_wait) = (0usize, 0usize);
     for (r, c) in routed.iter().zip(conf.iter()) {
         let folder = if r.entry.sub.is_empty() {
@@ -249,6 +265,7 @@ fn split_jobs(cfg: &Config, routed: &[Routed], conf: &[bool]) -> SplitOut {
             Source::Skip => n_skip += 1,
             Source::Wait => n_wait += 1,
             Source::Sc => push_job(&mut sc, folder, arch, r),
+            Source::ScGate => push_job(&mut gate, folder, arch, r),
             Source::BpFlac | Source::BpAac => {
                 let weak_rejected = !c;
                 if weak_rejected {
@@ -261,6 +278,14 @@ fn split_jobs(cfg: &Config, routed: &[Routed], conf: &[bool]) -> SplitOut {
     }
     SplitOut {
         sc: sc
+            .into_iter()
+            .map(|(folder, arch, entries)| ScJob {
+                folder,
+                arch,
+                entries,
+            })
+            .collect(),
+        gate: gate
             .into_iter()
             .map(|(folder, arch, entries)| ScJob {
                 folder,
@@ -283,6 +308,7 @@ fn split_jobs(cfg: &Config, routed: &[Routed], conf: &[bool]) -> SplitOut {
 
 struct SplitOut {
     sc: Vec<ScJob>,
+    gate: Vec<ScJob>,
     bp: Vec<BpJob>,
     n_skip: usize,
     n_wait: usize,
@@ -301,6 +327,128 @@ fn push_job(
         }
     }
     list.push((folder, arch, vec![r.clone()]));
+}
+
+// ---------------------------------------------------------------------------
+// Gate jobs (sc-gate-dl CLI)
+// ---------------------------------------------------------------------------
+
+/// One gate folder job: every gate row sharing (folder, archive), delivered
+/// by ONE CLI invocation - the fork walks each gate and writes the SC
+/// original into the folder. The gate rows carry no SC track id (no
+/// resolve), so the archive write is the SC worker's id-None skip; a
+/// re-paste re-walks the gate. Returns (failed, cancelled).
+fn run_gate_jobs(
+    cfg: &Config,
+    jobs: &[ScJob],
+    ctl: &RunCtl,
+    tx: &Sender<RunMsg>,
+) -> (Vec<FailedItem>, bool) {
+    let mut failed: Vec<FailedItem> = Vec::new();
+    let mut cancelled = false;
+    for job in jobs {
+        let folder = PathBuf::from(&job.folder);
+        let _ = fs::create_dir_all(&folder);
+        let n = job.entries.len();
+        let _ = tx.send(RunMsg::Log(format!(
+            "Gate: {n} gated track{} -> {} (sc-gate-dl)",
+            if n == 1 { "" } else { "s" },
+            job.folder
+        )));
+        let urls: Vec<String> = job
+            .entries
+            .iter()
+            .map(|r| r.entry.url.clone())
+            .collect();
+        let out = match crate::sc_gate::run_gate_batch(cfg, &urls, &folder, &ctl.cancel) {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = tx.send(RunMsg::Log(format!("gate: {e}")));
+                for r in &job.entries {
+                    failed.push(FailedItem {
+                        url: r.entry.url.clone(),
+                        routed: Some(r.clone()),
+                    });
+                }
+                continue;
+            }
+        };
+        for w in &out.warnings {
+            let _ = tx.send(RunMsg::Log(format!("gate warn: {w}")));
+        }
+        if let Some(e) = &out.envelope_error {
+            let _ = tx.send(RunMsg::Log(format!("gate: CLI error - {e}")));
+        }
+        let downloaded: BTreeSet<String> = out
+            .tracks
+            .iter()
+            .filter(|t| t.status == "downloaded")
+            .map(|t| t.url.clone())
+            .collect();
+        for (i, t) in out.tracks.iter().enumerate() {
+            let frac = (i + 1) as f64 / n.max(1) as f64;
+            let prov = t.provider.as_deref().unwrap_or("?");
+            if t.status == "downloaded" {
+                let title = t.title.as_deref().unwrap_or(t.url.as_str()).to_string();
+                let _ = tx.send(RunMsg::Log(format!("gate ok [{prov}]: {title}")));
+                let _ = tx.send(RunMsg::Progress { title, frac });
+            } else {
+                // "planned" is the dry-run artifact - with our flags it only
+                // appears on a hole, so it fails like any other.
+                let why = if t.status == "planned" {
+                    "planned, not fetched".to_string()
+                } else {
+                    t.error
+                        .clone()
+                        .unwrap_or_else(|| "no error detail".into())
+                };
+                let _ = tx.send(RunMsg::Log(format!(
+                    "gate failed [{prov}]: {} - {why}",
+                    t.url
+                )));
+            }
+        }
+        // entries the envelope never answered (killed mid-batch) fail too.
+        for r in &job.entries {
+            if downloaded.contains(&r.entry.url) {
+                continue;
+            }
+            if !out.tracks.iter().any(|t| t.url == r.entry.url) {
+                let _ = tx.send(RunMsg::Log(format!(
+                    "gate failed: {} - no result",
+                    r.entry.url
+                )));
+            }
+            failed.push(FailedItem {
+                url: r.entry.url.clone(),
+                routed: Some(r.clone()),
+            });
+        }
+        match out.outcome {
+            crate::sc_gate::GateOutcome::Cancelled => cancelled = true,
+            crate::sc_gate::GateOutcome::Timeout => {
+                let _ = tx.send(RunMsg::Log(format!(
+                    "gate: per-track budget ran out after {}s - tree killed",
+                    out.seconds
+                )));
+            }
+            crate::sc_gate::GateOutcome::Done => {
+                let _ = tx.send(RunMsg::Log(format!(
+                    "gate: {} of {n} delivered in {}s",
+                    downloaded.len(),
+                    out.seconds
+                )));
+            }
+            crate::sc_gate::GateOutcome::Spawn => {} // the Err path already logged
+        }
+        if !out.stderr_tail.trim().is_empty() && out.failed_count() > 0 {
+            let _ = tx.send(RunMsg::Log(format!(
+                "gate stderr: {}",
+                out.stderr_tail.trim()
+            )));
+        }
+    }
+    (failed, cancelled)
 }
 
 // ---------------------------------------------------------------------------

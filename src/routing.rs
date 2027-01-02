@@ -114,6 +114,10 @@ pub enum Source {
     BpFlac,
     BpAac,
     Sc,
+    /// A gate address (Hypeddit/Droploud/…): the sc-gate-dl CLI walks the
+    /// gate and delivers the SC original. Unmetered - no BP search, no
+    /// quota, format "original".
+    ScGate,
     Skip,
     /// Dormant since rev-4.1 — nothing emits WAIT; kept for the summary.
     Wait,
@@ -125,6 +129,7 @@ impl Source {
             Source::BpFlac => "BP-FLAC",
             Source::BpAac => "BP-AAC",
             Source::Sc => "SC",
+            Source::ScGate => "SC-GATE",
             Source::Skip => "SKIP",
             Source::Wait => "WAIT",
         }
@@ -132,6 +137,10 @@ impl Source {
 
     pub fn is_bp(self) -> bool {
         matches!(self, Source::BpFlac | Source::BpAac)
+    }
+
+    pub fn is_gate(self) -> bool {
+        self == Source::ScGate
     }
 }
 
@@ -179,6 +188,17 @@ fn sc_row(idx: &str, entry: &ScEntry, reason: &str) -> Routed {
         sc_yt_expected: entry.drm || entry.go_plus,
         strict: false,
     }
+}
+
+/// The gate lane: a pasted gate address routes here before any search -
+/// the file only exists after the fork's CLI walks the gate, so the row
+/// carries the provider in its reason, format "original", no quota.
+fn gate_row(idx: &str, entry: &ScEntry, provider: &str) -> Routed {
+    let mut row = sc_row(idx, entry, &format!("gated {provider} page → gate-dl"));
+    row.source = Source::ScGate;
+    row.format = "original".into();
+    row.sc_yt_expected = false; // the CLI delivers the SC original, not YT
+    row
 }
 
 /// pyw `_route_bp`: decide a confirmed BP row's source/format/quota.
@@ -273,6 +293,10 @@ pub fn route_one(
     auto: bool,
 ) -> Routed {
     let title = entry.title.trim();
+    // --- gate addresses never search: the fork's CLI owns the delivery
+    if let Some(provider) = entry.gate.as_deref() {
+        return gate_row(idx, entry, provider);
+    }
     // --- sc_only / titleless entries never search
     let will_search = !title.is_empty() && pol.source_mode != "sc_only";
     if !will_search {
@@ -349,6 +373,7 @@ pub fn route_one(
 pub struct Summary {
     pub sc: usize,
     pub sc_yt_expected: usize,
+    pub gate: usize,
     pub skipped: usize,
     pub wait: usize,
     pub bp_flac: usize,
@@ -369,6 +394,7 @@ pub fn summarize(rows: &[Routed]) -> Summary {
                     c.sc_yt_expected += 1;
                 }
             }
+            Source::ScGate => c.gate += 1,
             Source::Skip => c.skipped += 1,
             Source::Wait => c.wait += 1,
             Source::BpFlac => c.bp_flac += 1,
@@ -393,7 +419,14 @@ pub fn summarize(rows: &[Routed]) -> Summary {
 pub fn spread_lines(rows: &[Routed]) -> Vec<String> {
     let mut bits = Vec::new();
     let count = |s: Source| rows.iter().filter(|r| r.source == s).count();
-    for s in [Source::BpFlac, Source::BpAac, Source::Sc, Source::Skip, Source::Wait] {
+    for s in [
+        Source::BpFlac,
+        Source::BpAac,
+        Source::Sc,
+        Source::ScGate,
+        Source::Skip,
+        Source::Wait,
+    ] {
         let n = count(s);
         if n > 0 {
             bits.push(format!("{n} {}", s.label()));
@@ -674,6 +707,25 @@ mod tests {
         assert_eq!(r.source, Source::Sc);
         assert!(r.sc_yt_expected);
         assert_eq!(r.reason, "no BP match → YouTube");
+    }
+
+    #[test]
+    fn gate_entry_routes_unmetered() {
+        let mut q = Quota::default();
+        let mut e = entry("droploud-gate-id");
+        e.gate = Some("droploud".into());
+        e.drm = true; // even a DRM-marked gate row delivers the original
+        let r = route_one(&pol(), "001", &e, None, &mut q, false);
+        assert_eq!(r.source, Source::ScGate);
+        assert_eq!(r.source.label(), "SC-GATE");
+        assert!(r.source.is_gate());
+        assert_eq!(r.format, "original");
+        assert_eq!(r.reason, "gated droploud page → gate-dl");
+        assert!(!r.sc_yt_expected);
+        assert_eq!(q, Quota::default()); // unmetered
+        let s = summarize(&[r.clone()]);
+        assert_eq!(s.gate, 1);
+        assert_eq!(spread_lines(&[r])[0], "day 1: 1 SC-GATE");
     }
 
     #[test]
