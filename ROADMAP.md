@@ -70,10 +70,13 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
 1. **Tidal revival watch** — watcher until ~20:08; on BACK it restarts
    bpdl, the resolve re-finds `ti_558124645`, and the strip's card goes
    TIDAL. Then verify end-to-end: the download delivers a genuine FLAC
-   through the engine's tidal lane (quota charges 1 FLAC).
+   through the engine's tidal lane (quota charges 1 FLAC). Still down at
+   poll 62/72 (19:16); R1 fallback proof taken (both pinned tests pass),
+   watcher runs on to ~20:08 for the live card.
 2. **Real plan re-run** — re-resolve + download the 21-track playlist on
    v0.2.1+: Hurt You and WATCH OUT must land as BP FLAC; the m4a class
-   should shrink to the true SC-only edits.
+   should shrink to the true SC-only edits. ✅ re-resolve proven 19:16
+   (rows 3 + 10 land BP FLAC); the download run folds into R4/R6.
 3. **Engine-side recovery** — the operator re-pairs tidal on the engine
    (outside the app; `check_tidal.pyw` / the watcher tell us when).
 
@@ -216,3 +219,4 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
 | 2027-01-02 | Roadmap written at v0.3.1 (HEAD `157dde5`): phase ledger from git (v0.1.0…v0.3.1), live state (engine provider outage under watcher poll 56/72, the 14:27 run forensics, SC-GATE live), in-flight items (tidal revival watch, Hurt You/WATCH OUT re-run), R1–R6 with acceptance criteria, parked list, repo rules. Docs only, no code. |
 | 2027-01-02 | In-flight probe round (18:58): watcher alive at poll 58/72 (timeout ~20:08); tidal still down - trace shape changed from EMPTY/DISABLED to all four non-BP providers NOT_FOUND, conclusion unchanged (beatport FALLBACK_ACCEPTED). New probe `_probe\check_misroutes.pyw`: both misroute queries return Beatport rows (Samuel Moriero - WATCH OUT = 23288829, Vlace, KSN - Hurt You = 29874833) - engine side of the re-run is healthy; with the unit-pinned v0.2.1 gate rescue, only the GUI re-run itself remains open. |
 | 2027-01-02 | R1 built + shipped (19:02): verdict card live - `PlanRow` carries `Gates`, the strip's middle card paints the per-gate states (credit / identity / remix / duration with Δ / year / ISRC) plus score·pool footer and swap/reason notes, Accept BP / Reject → SC act on weak-pending rows, and a toggleable inspector lists the candidate rows behind the score with their per-row states; the plan doc gains the `rows[]` per-row detail. check clean, 228 tests + 6 ignored pass, release build 19:02, relaunched (pid 12904, resolving the 21-track playlist). Still open: eye-verification of the card on a real row + the re-run proof (engine down, watcher poll 59/72). |
+| 2027-01-02 | R1 verified live (19:16-19:20) - acceptance met. The 21-track playlist re-resolved on relaunch (pid 28628): row 006 THIS IS NOT HOUSE reproduced weak-pending (summary `weak_pending: 1`; gates fully evaluated - credit full / title exact / remix not_asked / duration off Δ76.0s / year+isrc unknown; 25 candidates, best 0.945). Verdict card eye-verified on the real row: header "WEAK · row #6 · pending", six state-coloured gate lines, and the three pending buttons [Accept BP] [Reject → SC] [candidates] all render - the earlier "no buttons" capture was a post-Accept state, not a render gap. Re-run proof: Hurt You (row 3) + WATCH OUT (row 10) land as BP FLAC. TIDAL still down (watcher poll 62/72 @19:16; tidal_check 18:58: all four non-BP providers NOT_FOUND, beatport FALLBACK_ACCEPTED) - fallback proof taken: the two pinned tests (`source_label_maps_providers`, `bp_source_carries_the_variant_provider`) pass; provider-return note = watch_tidal.log + tidal_check.txt. Watcher runs to ~20:08; a tidal return auto-restarts bpdl for the live TIDAL card. |
