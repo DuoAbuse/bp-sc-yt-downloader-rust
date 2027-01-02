@@ -55,6 +55,13 @@ fn main() -> eframe::Result {
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([1024.0, 640.0])
             .with_title("bpdl"),
+        // glow (0.29's default) presents blank on this machine: update()
+        // runs, frames paint, the swapchain never reaches the screen - a
+        // white client area through resize/min-restore. wgpu is the
+        // renderer eframe 0.30+ made the default for exactly this class
+        // of driver trouble. (0.29 exposes it as a direct field; 0.30
+        // moved it under `features`.)
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native("bpdl", options, Box::new(move |cc| {
