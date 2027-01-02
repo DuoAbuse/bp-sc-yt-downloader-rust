@@ -1188,9 +1188,10 @@ impl eframe::App for App {
                 // (pyw's _fit_px; paint_t's Extend galley paints through
                 // its max_w instead of truncating, so cut word-safe here,
                 // at the last space whose prefix + ellipsis still fits),
-                // and paint right-aligned so the theme circle keeps its
-                // neighbour. The cluster - seg included - lands at the
-                // same x in every lane.
+                // and paint left-aligned, so the status text starts right
+                // of the sign-in pill instead of hugging the theme circle.
+                // The cluster - seg included - lands at the same x in
+                // every lane.
                 const GHOST_SLOT: f32 = 210.0;
                 if measure(ui, RichText::new(ghost.clone()).size(10.5).color(pal.text3).monospace())
                     > GHOST_SLOT
@@ -1216,8 +1217,7 @@ impl eframe::App for App {
                     ghost = best.unwrap_or_else(|| format!("{}…", &ghost[..20.min(ghost.len())]));
                 }
                 let gt = RichText::new(ghost).size(10.5).color(pal.text3).monospace();
-                let gw = measure(ui, gt.clone());
-                paint_t(ui, rx - gw, cy, gt, gw);
+                paint_t(ui, rx - GHOST_SLOT, cy, gt, GHOST_SLOT);
                 rx -= GHOST_SLOT + 16.0;
                 // sign-in pill - toggles the popover
                 let signin = RichText::new(if self.signin_busy {
