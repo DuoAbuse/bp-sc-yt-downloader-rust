@@ -174,7 +174,9 @@ fn sc_row(idx: &str, entry: &ScEntry, reason: &str) -> Routed {
         gates: None,
         day: 1,
         pending_confirm: false,
-        sc_yt_expected: entry.drm,
+        // A DRM *or* Go+ entry expects a SC→YT delivery; the plan shows
+        // YouTube and the dispatch skips the SC attempt entirely.
+        sc_yt_expected: entry.drm || entry.go_plus,
         strict: false,
     }
 }

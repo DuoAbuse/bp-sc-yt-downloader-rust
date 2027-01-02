@@ -225,6 +225,10 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         q
     } else if conf {
         "as-is".into()
+    } else if r.sc_yt_expected {
+        // SC row expecting a YouTube delivery (DRM / Go+): the FLAC slot
+        // is not what lands.
+        "F \u{2192} YT".into()
     } else {
         // 2.3.0: a rejected BP row falls back to SC's FLAC slot.
         "F \u{2192} SC".into()

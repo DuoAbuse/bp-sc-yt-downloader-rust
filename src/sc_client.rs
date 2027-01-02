@@ -41,6 +41,15 @@ pub struct ScMeta {
     pub isrc: String,
     /// Upload year from published_at / release_date / created_at.
     pub year: String,
+    /// Full upload date (YYYYMMDD) from the same field; "" when absent.
+    /// The YT-fallback stamp writes it as the date tag.
+    pub date: String,
+    /// Go+/DRM catalog track: api-v2 serves only encrypted-hls
+    /// transcodings (cbc-/ctr-encrypted-hls), so yt-dlp without a
+    /// subscription sees nothing but the 30s preview and the row routes
+    /// straight to the YouTube retry. pyw discovers this at download time
+    /// ("Requested format is not available"); the resolve knows it up front.
+    pub go_plus: bool,
     pub permalink: Option<String>,
     /// Square tWxH jpg variant of artwork_url, None when the track has none.
     pub artwork_url: Option<String>,
@@ -196,6 +205,39 @@ impl ScClient {
             } else {
                 String::new()
             };
+            // The stamp's date tag wants the compact ISO date (YYYYMMDD);
+            // published_at reads "2024-05-13T00:00:00Z".
+            let date = if pub_.len() >= 10 {
+                let digits: String = pub_[..10].chars().filter(|c| c.is_ascii_digit()).collect();
+                if digits.len() == 8 {
+                    digits
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            // Go+/DRM: the transcodings are encrypted-hls streams — no
+            // subscription, yt-dlp gets only the 30s preview (pyw's runtime
+            // "Requested format is not available" signal, known here at
+            // plan time from the resolve).
+            let go_plus = d
+                .get("media")
+                .and_then(|m| m.as_array())
+                .map(|arr| {
+                    arr.iter().any(|m| {
+                        m.get("transcodings")
+                            .and_then(|t| t.as_array())
+                            .map(|ts| {
+                                ts.iter().any(|tc| {
+                                    json_str(tc.get("format").and_then(|f| f.get("protocol")))
+                                        .contains("encrypted")
+                                })
+                            })
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
             let dur = d.get("duration").and_then(|v| v.as_f64()).filter(|d| *d != 0.0);
             let author = json_str(d.get("user").and_then(|u| u.get("username")))
                 .trim()
@@ -203,7 +245,8 @@ impl ScClient {
             let artwork = json_str(d.get("artwork_url"))
                 .trim()
                 .to_string()
-                .replace("-large.jpg", &format!("-t{ARTWORK_SIZE}x{ARTWORK_SIZE}.jpg"));
+                .replace("-large.jpg", &format!("-t{ARTWORK_SIZE}x{ARTWORK_SIZE}.jpg"))
+                .replace("-large.png", &format!("-t{ARTWORK_SIZE}x{ARTWORK_SIZE}.png"));
             let permalink = json_str(d.get("permalink_url")).trim().to_string();
             return ScMeta {
                 id: match d.get("id") {
@@ -216,6 +259,8 @@ impl ScClient {
                 artist,
                 isrc: json_str(pm.and_then(|p| p.get("isrc"))).trim().to_string(),
                 year,
+                date,
+                go_plus,
                 permalink: (!permalink.is_empty()).then_some(permalink),
                 artwork_url: (!artwork.is_empty()).then_some(artwork),
             };

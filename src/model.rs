@@ -95,6 +95,16 @@ pub struct ScEntry {
     /// pyw entry["drm"]: a DRM YouTube URL — the SC row it lands on expects
     /// a SC→YT delivery (sc_yt_expected).
     pub drm: bool,
+    /// Go+/DRM catalog track (api-v2 serves encrypted-hls transcodings
+    /// only): the SC row expects a SC→YT delivery exactly like `drm`, but
+    /// the mark is known at plan time from the resolve.
+    pub go_plus: bool,
+    /// Upload date YYYYMMDD from the SC resolve ("" when absent) — the
+    /// YT-fallback stamp writes it as the date tag.
+    pub date: String,
+    /// Artwork URL from the SC resolve, None when the track has none —
+    /// the YT-fallback stamp embeds it as cover art.
+    pub artwork_url: Option<String>,
     /// pyw ent["sub"]: the playlist sub-folder the entry was extracted with
     /// ("" flat). The confirm split groups SC jobs by (folder, sub).
     pub sub: String,

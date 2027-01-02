@@ -425,6 +425,73 @@ impl Boxed {
             Boxed::Opus(f) => f.vorbis_comments_mut().insert("title".to_string(), title.to_string()),
         }
     }
+
+    /// The SC upload date (YYYYMMDD): ID3 v2.4 TDRC, the iTunes mp4 `YR`
+    /// freeform (lofty's Ilst has no Year key) and the Vorbis `date`
+    /// comment.
+    fn write_date(&mut self, date: &str) {
+        match self {
+            Boxed::Mp3(f) => {
+                if let Some(tag) = f.id3v2_mut() {
+                    set_id3_text(tag, "TDRC", date);
+                }
+            }
+            Boxed::Mp4(f) => {
+                if let Some(ilst) = f.ilst_mut() {
+                    ilst.replace_atom(Atom::new(
+                        AtomIdent::Freeform {
+                            mean: "com.apple.iTunes".into(),
+                            name: "YR".into(),
+                        },
+                        AtomData::UTF8(date.to_string()),
+                    ));
+                }
+            }
+            Boxed::Flac(f) => {
+                if let Some(c) = f.vorbis_comments_mut() {
+                    c.insert("date".to_string(), date.to_string());
+                }
+            }
+            Boxed::Ogg(f) => f.vorbis_comments_mut().insert("date".to_string(), date.to_string()),
+            Boxed::Opus(f) => f.vorbis_comments_mut().insert("date".to_string(), date.to_string()),
+        }
+    }
+
+    /// The SC cover art: ID3 v2.4 APIC (front cover, replacing whatever
+    /// the video carried), the mp4 `covr` atom and the Vorbis
+    /// `metadata_block_picture` comment.
+    fn write_cover(&mut self, data: &[u8]) {
+        use lofty::picture::{MimeType, Picture, PictureType};
+        let picture = || {
+            Picture::new_unchecked(
+                PictureType::CoverFront,
+                Some(MimeType::Jpeg),
+                None,
+                data.to_vec(),
+            )
+        };
+        match self {
+            Boxed::Mp3(f) => {
+                if let Some(tag) = f.id3v2_mut() {
+                    tag.remove_picture_type(PictureType::CoverFront);
+                    tag.insert_picture(picture());
+                }
+            }
+            Boxed::Mp4(f) => {
+                if let Some(ilst) = f.ilst_mut() {
+                    ilst.remove_pictures();
+                    ilst.insert_picture(picture());
+                }
+            }
+            Boxed::Flac(f) => {
+                if let Some(c) = f.vorbis_comments_mut() {
+                    vorbis_insert_picture(c, picture());
+                }
+            }
+            Boxed::Ogg(f) => vorbis_insert_picture(f.vorbis_comments_mut(), picture()),
+            Boxed::Opus(f) => vorbis_insert_picture(f.vorbis_comments_mut(), picture()),
+        }
+    }
 }
 
 fn id3_keys(tag: &mut Id3v2Tag) -> Vec<String> {
@@ -933,6 +1000,78 @@ pub fn remove_stray_images(paths: &[PathBuf], audio_stems: &BTreeSet<String>) ->
         }
     }
     removed
+}
+
+// ---------------------------------------------------------------------------
+// The SC identity stamp (Go+ / DRM YouTube fallback)
+// ---------------------------------------------------------------------------
+
+/// METADATA_BLOCK_PICTURE as a base64 Vorbis comment - lofty's own encoder
+/// (`as_flac_bytes(_, true)`); py/mutagen writes the same block.
+fn vorbis_insert_picture(c: &mut VorbisComments, picture: lofty::picture::Picture) {
+    use lofty::picture::PictureInformation;
+    let bytes = picture.as_flac_bytes(PictureInformation::default(), true);
+    c.insert(
+        "metadata_block_picture".to_string(),
+        String::from_utf8_lossy(&bytes).to_string(),
+    );
+}
+
+/// The SC-accurate identity written onto the copy the YouTube retry
+/// delivered: title, artist, the SC upload date and the SC cover art (date
+/// and cover only when non-empty - Neckdivers-class tracks carry no
+/// published date on the resolve). A SoundCloud download carries exactly
+/// this; the YouTube fallback would otherwise carry the video's own tags.
+/// The rename to the SC stem follows with retag_rename's collision rules
+/// (identical twin dropped, different bytes kept). Returns the final path.
+pub fn stamp_sc(
+    path: &Path,
+    title: &str,
+    artist: &str,
+    date: &str,
+    cover: Option<&[u8]>,
+) -> Result<PathBuf, String> {
+    let Some(mut b) = open_box(path)? else {
+        // wav/webm/mkv have no lofty tag path (module header): rename only.
+        let safe = safe_stem(title);
+        let target = path
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join(format!("{safe}{}", ext_with_dot(path)));
+        return Ok(if safe.is_empty() || target == path || target.exists() {
+            path.to_path_buf()
+        } else {
+            std::fs::rename(path, &target).map_err(|e| format!("rename: {e}"))?;
+            target
+        });
+    };
+    b.write_title(title);
+    b.write_artist(artist);
+    if !date.is_empty() {
+        b.write_date(date);
+    }
+    if let Some(data) = cover {
+        b.write_cover(data);
+    }
+    save_box(&mut b, path)?;
+    let safe = safe_stem(title);
+    let target = path
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join(format!("{safe}{}", ext_with_dot(path)));
+    if safe.is_empty() || target == path {
+        return Ok(path.to_path_buf());
+    }
+    if target.exists() {
+        // Identical file already on disk: drop the duplicate; different
+        // bytes: keep both (ours stays tagged under the raw stem).
+        if sizes_eq(&target, path) {
+            let _ = std::fs::remove_file(path);
+        }
+        return Ok(target);
+    }
+    std::fs::rename(path, &target).map_err(|e| format!("rename: {e}"))?;
+    Ok(target)
 }
 
 // ---------------------------------------------------------------------------

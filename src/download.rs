@@ -408,8 +408,9 @@ fn run_sc_job(
         let url = crate::download_yt::yt_watch_url(&r.entry.url);
         send(&format!(">> {url}"));
 
-        // DRM entry: straight to the YouTube worker (no throttle, no skips).
-        if r.entry.drm {
+        // DRM / Go+ entry: straight to the YouTube worker (no throttle, no
+        // skips) — the SC side can only serve a 30s preview.
+        if r.entry.drm || r.entry.go_plus {
             let _ = yrx.send(Some(r.clone()));
             done += 1;
             let _ = tx.send(RunMsg::Progress {
@@ -598,9 +599,11 @@ fn sc_meta_of(r: &Routed) -> ScMeta {
         duration_s: r.entry.duration,
         artist: r.entry.artist.clone(),
         isrc: r.entry.isrc.clone(),
-        year: String::new(),
+        year: r.entry.date.get(..4).unwrap_or_default().to_string(),
+        date: r.entry.date.clone(),
+        go_plus: r.entry.go_plus,
         permalink: Some(r.entry.url.clone()),
-        artwork_url: None,
+        artwork_url: r.entry.artwork_url.clone(),
     }
 }
 

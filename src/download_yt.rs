@@ -45,6 +45,7 @@ use crate::config::Config;
 use crate::identity;
 use crate::library;
 use crate::matcher;
+use crate::net;
 use crate::sc_client::ScMeta;
 use crate::tidy;
 
@@ -884,7 +885,16 @@ pub fn yt_retry(
             if let Some(p) = &opts.archive_path {
                 archive::append_line(p, &yt_line);
             }
-            clean_yt_copy(opts, before, &e.title, log);
+            // The SC resolve's identity (title/artist/date/cover) is what a
+            // SoundCloud download carries: stamp it onto the copy and rename
+            // to the SC stem. No SC title (URL-slug fallback): the old
+            // clean_yt_copy path.
+            let sc_title = meta.title.trim();
+            if sc_title.is_empty() {
+                clean_yt_copy(opts, before, &e.title, log);
+            } else {
+                stamp_sc_copy(opts, before, &e.title, sc_title, &meta.artist, meta, log);
+            }
             return YtOutcome::Downloaded {
                 pct: *cs,
                 yt_title: e.title.clone(),
@@ -1090,6 +1100,70 @@ pub fn run_download(
     }
     let start = tail.len().saturating_sub(30);
     Err(tail[start..].join("\n"))
+}
+
+/// The SC identity stamp on the YouTube copy: find the fresh file the
+/// retry just produced (its stem normalizes to the raw YouTube title and
+/// it is absent from the pre-run snapshot - the same protection
+/// clean_yt_copy carries against the concurrent SC worker), fetch the SC
+/// artwork from the resolve's URL, then `tidy::stamp_sc` writes
+/// title/artist/date/cover and renames to the SC stem. No fresh file
+/// (already_on_disk caught it, or the video landed under a name the raw
+/// title does not normalize to): the old clean_yt_copy path.
+fn stamp_sc_copy(
+    opts: &YtOpts,
+    before: &BTreeSet<String>,
+    raw_title: &str,
+    sc_title: &str,
+    sc_artist: &str,
+    meta: &ScMeta,
+    log: &mut dyn FnMut(&str),
+) {
+    let Ok(names) = std::fs::read_dir(&opts.folder) else {
+        return;
+    };
+    let want = library::norm_stem(raw_title);
+    let mut target: Option<PathBuf> = None;
+    for ent in names.flatten() {
+        let path = ent.path();
+        let name = ent.file_name().to_string_lossy().to_string();
+        let (stem, ext) = library::split_ext(&name);
+        if !library::AUDIO_EXTS.contains(&ext.to_lowercase().as_str()) {
+            continue;
+        }
+        if want.is_empty() || library::norm_stem(&stem) != want {
+            continue;
+        }
+        if before.contains(&tidy::norm_key(&path)) {
+            continue; // pre-existing - not ours
+        }
+        target = Some(path);
+        break;
+    }
+    let Some(path) = target else {
+        clean_yt_copy(opts, before, raw_title, log);
+        return;
+    };
+    let cover = meta
+        .artwork_url
+        .as_deref()
+        .and_then(|url| {
+            net::Http::new()
+                .get_bytes(
+                    url,
+                    &[("User-Agent", "Mozilla/5.0"), ("Referer", "https://soundcloud.com/")],
+                )
+                .ok()
+                .map(|(_, bytes)| bytes)
+        })
+        .filter(|b| !b.is_empty());
+    match tidy::stamp_sc(&path, sc_title, sc_artist, &meta.date, cover.as_deref()) {
+        Ok(new) if new != path => log(&format!(
+            "SC stamp: \u{201c}{raw_title}\u{201d} \u{21d2} \u{201c}{sc_title}\u{201d} (SC identity + filename)"
+        )),
+        Ok(_) => log(&format!("SC stamp: \u{201c}{sc_title}\u{201d} written")),
+        Err(x) => log(&format!("SC stamp: {x}")),
+    }
 }
 
 /// pyw `_clean_yt_copy` (L1988-2023): retag + rename the YouTube copy just

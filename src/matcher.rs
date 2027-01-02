@@ -374,6 +374,11 @@ fn sc_entry(sc: &ScClient, url: &str) -> ScEntry {
         // pyw: the yt-dlp flat entry carried the drm flag; here a resolve
         // miss IS the DRM/unresolvable case.
         drm: false, // set by the caller when the title stayed empty
+        // Go+/date/artwork ride the resolve: plan-time SC→YT routing for
+        // Go+ tracks, and the identity stamp on the YouTube copy.
+        go_plus: meta.go_plus,
+        date: meta.date,
+        artwork_url: meta.artwork_url,
         // sub/arch are stamped by the caller (run_batch): the flat
         // pasted-URL rule or the playlist sub-folder + its archive.
         sub: String::new(),
