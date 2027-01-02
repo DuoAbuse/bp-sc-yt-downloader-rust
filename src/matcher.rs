@@ -38,7 +38,7 @@ use crate::bp_client::{self, BpCache};
 use crate::config::Config;
 use crate::links::{LinkKind, ParsedLink};
 use crate::model::ScEntry;
-use crate::plan::Plan;
+use crate::plan::{self, Plan};
 use crate::routing::{self, Policy, Quota, Routed};
 use crate::sc_client::ScClient;
 use crate::tools;
@@ -578,6 +578,13 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
         };
         routed.push(routing::route_one(&pol, &idx, e, res.as_ref(), &mut quota, pol.auto_weak));
     }
+
+    // ---- R2 merge: a per-row pin overrides whatever the fresh resolve
+    // found; a row that resolved to nothing keeps the previous plan's match
+    // (outage survival). Both stores live beside the config.
+    let known = plan::load_known(&plan::doc_path());
+    let pins = plan::load_pins(&plan::pins_path());
+    let routed = plan::merge_routed(routed, &known, &pins);
 
     // ---- lanes for the doc (pyw resolved clients once and passed them;
     // the search re-resolves per entry, so this second resolve only feeds

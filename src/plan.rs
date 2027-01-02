@@ -9,7 +9,8 @@
 //!   lanes, summary counts, spread lines and the full row dicts. "For the
 //!   record" — nothing reads it back in phase 2.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -18,7 +19,7 @@ use crate::config::Config;
 use crate::gate::{Gates, RowInfo};
 use crate::library::Library;
 use crate::model::{MatchTier, PlanRow, Platform, Row, ScEntry};
-use crate::routing::{self, Policy, Quota, Routed};
+use crate::routing::{self, Policy, Quota, Routed, Source};
 
 /// pyw source_router.ENGINE_VERSION.
 pub const ENGINE_VERSION: &str = "0.1.0";
@@ -706,10 +707,249 @@ impl Plan {
             Some(d) => d,
             None => return Ok(()),
         };
-        let dir = Config::path();
-        let dir = dir.parent().unwrap_or(Path::new("."));
-        doc.dump(&dir.join("bp-plan-last.json"))
+        doc.dump(&doc_path())
     }
+}
+
+// --------------------------------------------------------------------------
+// plan persistence (R2): bp-plan-last.json read back, outage survival, pins
+// --------------------------------------------------------------------------
+
+/// A match recovered from a previous plan document or carried as a per-row
+/// pin: the delivering source + the chosen variant + the tier it earned.
+/// R2's two survivals are both "a known match that outlives a re-resolve":
+/// the outage hole (a fresh resolve that finds nothing keeps the last plan's
+/// match for that entry) and the manual pin (a variant the user locked onto
+/// a row, re-applied on every resolve).
+#[derive(Clone, Debug)]
+pub struct KnownMatch {
+    pub source: Source,
+    pub chosen: Option<Row>,
+    pub tier: Option<MatchTier>,
+    pub format: String,
+    pub reason: String,
+}
+
+/// The inverse of `Source::label` — the doc stores the label.
+fn source_from_label(s: &str) -> Source {
+    match s {
+        "BP-FLAC" => Source::BpFlac,
+        "BP-AAC" => Source::BpAac,
+        "SC" => Source::Sc,
+        "SC-GATE" => Source::ScGate,
+        "SKIP" => Source::Skip,
+        "WAIT" => Source::Wait,
+        _ => Source::Skip,
+    }
+}
+
+/// The inverse of `tier_str` — "" is pyw's never-stamped tier (None).
+fn tier_from_str(s: &str) -> Option<MatchTier> {
+    match s {
+        "EXACT" => Some(MatchTier::Exact),
+        "STRONG" => Some(MatchTier::Strong),
+        "WEAK" => Some(MatchTier::Weak),
+        "NONE" => Some(MatchTier::None),
+        _ => None,
+    }
+}
+
+/// The inverse of `chosen_json` — a doc row's variant back to a Row.
+/// Field names match chosen_json exactly; a missing field is the default.
+fn row_from_json(v: &Value) -> Option<Row> {
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let f = |k: &str| v.get(k).and_then(|x| x.as_f64());
+    let req = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    Some(Row {
+        id: s("id"),
+        title: req("title"),
+        mix_name: req("mix_name"),
+        artist: req("artist"),
+        label: req("label"),
+        album: req("album"),
+        genre: req("genre"),
+        bpm: f("bpm"),
+        key: req("key"),
+        isrc: s("isrc"),
+        year: req("year"),
+        duration: f("duration"),
+        duration_raw: s("duration_raw"),
+        preview_url: s("preview_url"),
+        stream_url: s("stream_url"),
+        artwork_url: s("artwork_url"),
+        source: req("source"),
+        lane: req("lane"),
+        channel: req("channel"),
+    })
+}
+
+/// The plan document path: bp-plan-last.json beside the config file.
+pub fn doc_path() -> PathBuf {
+    let dir = Config::path();
+    let dir = dir.parent().unwrap_or(Path::new("."));
+    dir.join("bp-plan-last.json")
+}
+
+/// The pins file path: bp-plan-pins.json beside the config file.
+pub fn pins_path() -> PathBuf {
+    let dir = Config::path();
+    let dir = dir.parent().unwrap_or(Path::new("."));
+    dir.join("bp-plan-pins.json")
+}
+
+/// A matches map to its JSON object (the pins file shape): entry URL →
+/// { source, chosen, tier, format, reason }.
+fn matches_to_json(map: &HashMap<String, KnownMatch>) -> Value {
+    let obj: serde_json::Map<String, Value> = map
+        .iter()
+        .map(|(url, k)| {
+            (
+                url.clone(),
+                json!({
+                    "source": k.source.label(),
+                    "chosen": chosen_json(&k.chosen),
+                    "tier": tier_str(k.tier),
+                    "format": k.format,
+                    "reason": k.reason,
+                }),
+            )
+        })
+        .collect();
+    Value::Object(obj)
+}
+
+/// A JSON object back to a matches map (the pins file read).
+fn matches_from_json(v: &Value) -> HashMap<String, KnownMatch> {
+    let mut map = HashMap::new();
+    let Some(obj) = v.as_object() else {
+        return map;
+    };
+    for (url, m) in obj {
+        let source = source_from_label(m.get("source").and_then(|x| x.as_str()).unwrap_or(""));
+        let chosen = m.get("chosen").and_then(row_from_json);
+        let tier = tier_from_str(m.get("tier").and_then(|x| x.as_str()).unwrap_or(""));
+        let format = m.get("format").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let reason = m.get("reason").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        map.insert(
+            url.clone(),
+            KnownMatch {
+                source,
+                chosen,
+                tier,
+                format,
+                reason,
+            },
+        );
+    }
+    map
+}
+
+/// Load the known matches from a previous bp-plan-last.json: each row's
+/// entry URL → the match it carried. Only rows that actually delivered a
+/// match (a non-Skip source) are kept — a no-match row restores nothing.
+/// A missing, unreadable or corrupt file yields an empty map (the first
+/// resolve simply has nothing to survive into).
+pub fn load_known(path: &Path) -> HashMap<String, KnownMatch> {
+    let mut map = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return map;
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+        return map;
+    };
+    let Some(rows) = doc.get("rows").and_then(|r| r.as_array()) else {
+        return map;
+    };
+    for row in rows {
+        let Some(url) = row
+            .get("entry")
+            .and_then(|e| e.get("url"))
+            .and_then(|u| u.as_str())
+        else {
+            continue;
+        };
+        if url.is_empty() {
+            continue;
+        }
+        let source = source_from_label(row.get("source").and_then(|x| x.as_str()).unwrap_or(""));
+        if source == Source::Skip {
+            continue;
+        }
+        let chosen = row.get("chosen_variant").and_then(row_from_json);
+        let tier = tier_from_str(row.get("tier").and_then(|x| x.as_str()).unwrap_or(""));
+        let format = row.get("format").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let reason = row.get("reason").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        map.insert(
+            url.to_string(),
+            KnownMatch {
+                source,
+                chosen,
+                tier,
+                format,
+                reason,
+            },
+        );
+    }
+    map
+}
+
+/// Load the per-row pins (bp-plan-pins.json). Same shape as the known
+/// matches; a missing/corrupt file is just "no pins".
+pub fn load_pins(path: &Path) -> HashMap<String, KnownMatch> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+        return HashMap::new();
+    };
+    matches_from_json(&doc)
+}
+
+/// Save the per-row pins (bp-plan-pins.json).
+pub fn save_pins(path: &Path, pins: &HashMap<String, KnownMatch>) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(&matches_to_json(pins))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(path, text)
+}
+
+/// Restore a known match onto a routed row. The entry (and everything the
+/// fresh resolve knows about it) stays; the delivering source, the chosen
+/// variant, the tier and the reason come from the previous plan or the pin.
+fn apply_known(r: &mut Routed, k: &KnownMatch) {
+    r.source = k.source;
+    r.chosen = k.chosen.clone();
+    r.tier = k.tier;
+    r.format = k.format.clone();
+    r.reason = k.reason.clone();
+}
+
+/// R2's merge, applied to a fresh resolve's rows:
+/// * a per-row PIN (by entry URL) overrides whatever the resolve found;
+/// * a row the resolve matched to nothing (`tier == Some(MatchTier::None)`,
+///   the same condition the summary counts as no_match) keeps the known
+///   match from the previous document - the outage hole;
+/// * everything else (a fresh match, an intentional skip) passes through.
+pub fn merge_routed(
+    routed: Vec<Routed>,
+    known: &HashMap<String, KnownMatch>,
+    pins: &HashMap<String, KnownMatch>,
+) -> Vec<Routed> {
+    routed
+        .into_iter()
+        .map(|mut r| {
+            let url = r.entry.url.as_str();
+            if let Some(pin) = pins.get(url) {
+                apply_known(&mut r, pin);
+                return r;
+            }
+            if r.tier == Some(MatchTier::None) {
+                if let Some(k) = known.get(url) {
+                    apply_known(&mut r, k);
+                }
+            }
+            r
+        })
+        .collect()
 }
 
 // --------------------------------------------------------------------------
@@ -983,5 +1223,183 @@ mod tests {
         assert_eq!((bp, sc, yt, gate, weak, dup), (1, 0, 0, 0, 0, 0));
         assert_eq!(plan.conf, vec![true]);
         assert!(plan.doc.is_some());
+    }
+
+    // -------------------------------------------------- R2 plan persistence
+
+    #[test]
+    fn known_match_round_trips_through_json() {
+        let k = KnownMatch {
+            source: Source::BpFlac,
+            chosen: Some(Row {
+                id: Some("ti_558124645".into()),
+                title: "USH".into(),
+                ..Default::default()
+            }),
+            tier: Some(MatchTier::Weak),
+            format: "flac".into(),
+            reason: "gate ok".into(),
+        };
+        let mut map = HashMap::new();
+        map.insert("u1".to_string(), k);
+        let back = matches_from_json(&matches_to_json(&map));
+        let g = back.get("u1").expect("url kept");
+        assert_eq!(g.source, Source::BpFlac);
+        assert_eq!(
+            g.chosen.as_ref().and_then(|c| c.id.as_deref()),
+            Some("ti_558124645")
+        );
+        assert_eq!(g.tier, Some(MatchTier::Weak));
+        assert_eq!(g.format, "flac");
+        assert_eq!(g.reason, "gate ok");
+    }
+
+    #[test]
+    fn load_known_reads_rows_and_drops_skips() {
+        // a doc with one BP-FLAC row + one SKIP row: only the BP row is kept
+        let doc = json!({
+            "rows": [
+                { "entry": { "url": "u1" }, "source": "BP-FLAC", "format": "flac",
+                  "tier": "STRONG", "reason": "ok",
+                  "chosen_variant": { "id": "9999", "title": "T" } },
+                { "entry": { "url": "u2" }, "source": "SKIP", "format": "best",
+                  "tier": "NONE", "reason": "nothing", "chosen_variant": null }
+            ]
+        });
+        let dir = std::env::temp_dir().join("bpdl_r2_load_known");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bp-plan-last.json");
+        std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
+        let map = load_known(&path);
+        assert_eq!(map.len(), 1, "only the BP-FLAC row survives");
+        let g = map.get("u1").expect("u1");
+        assert_eq!(g.source, Source::BpFlac);
+        assert_eq!(g.chosen.as_ref().and_then(|c| c.id.as_deref()), Some("9999"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_pin_wins_over_fresh_match() {
+        let mut r = routed_basic(); // BpFlac / Exact / chosen 9999
+        let mut pins = HashMap::new();
+        pins.insert(
+            r.entry.url.clone(),
+            KnownMatch {
+                source: Source::BpAac,
+                chosen: Some(Row {
+                    id: Some("pinned".into()),
+                    ..Default::default()
+                }),
+                tier: Some(MatchTier::Weak),
+                format: "aac".into(),
+                reason: "pinned".into(),
+            },
+        );
+        let out = merge_routed(vec![r], &HashMap::new(), &pins);
+        assert_eq!(out[0].source, Source::BpAac);
+        assert_eq!(
+            out[0].chosen.as_ref().and_then(|c| c.id.as_deref()),
+            Some("pinned")
+        );
+        assert_eq!(out[0].tier, Some(MatchTier::Weak));
+    }
+
+    #[test]
+    fn merge_no_match_keeps_known() {
+        let mut r = routed_basic();
+        r.source = Source::Skip;
+        r.tier = Some(MatchTier::None); // the no-match stamp
+        r.chosen = None;
+        let mut known = HashMap::new();
+        known.insert(
+            r.entry.url.clone(),
+            KnownMatch {
+                source: Source::BpFlac,
+                chosen: Some(Row {
+                    id: Some("old".into()),
+                    ..Default::default()
+                }),
+                tier: Some(MatchTier::Strong),
+                format: "flac".into(),
+                reason: "prev plan".into(),
+            },
+        );
+        let out = merge_routed(vec![r], &known, &HashMap::new());
+        assert_eq!(out[0].source, Source::BpFlac);
+        assert_eq!(
+            out[0].chosen.as_ref().and_then(|c| c.id.as_deref()),
+            Some("old")
+        );
+        assert_eq!(out[0].tier, Some(MatchTier::Strong));
+    }
+
+    #[test]
+    fn merge_fresh_match_passes_through() {
+        // a fresh EXACT match is not replaced by the old known match
+        let mut r = routed_basic();
+        r.chosen = Some(Row {
+            id: Some("fresh".into()),
+            ..Default::default()
+        });
+        let mut known = HashMap::new();
+        known.insert(
+            r.entry.url.clone(),
+            KnownMatch {
+                source: Source::Sc,
+                chosen: Some(Row {
+                    id: Some("old".into()),
+                    ..Default::default()
+                }),
+                tier: None,
+                format: "best".into(),
+                reason: "prev".into(),
+            },
+        );
+        let out = merge_routed(vec![r], &known, &HashMap::new());
+        assert_eq!(out[0].source, Source::BpFlac);
+        assert_eq!(
+            out[0].chosen.as_ref().and_then(|c| c.id.as_deref()),
+            Some("fresh")
+        );
+    }
+
+    #[test]
+    fn merge_unstamped_skip_without_known_passes_through() {
+        // never tier-stamped (None), NOT a no-match (Some(None)): stays Skip
+        let mut r = routed_basic();
+        r.source = Source::Skip;
+        r.tier = None;
+        r.chosen = None;
+        let out = merge_routed(vec![r], &HashMap::new(), &HashMap::new());
+        assert_eq!(out[0].source, Source::Skip);
+        assert!(out[0].chosen.is_none());
+    }
+
+    #[test]
+    fn pins_save_load_round_trip() {
+        let dir = std::env::temp_dir().join("bpdl_r2_pins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bp-plan-pins.json");
+        let mut pins = HashMap::new();
+        pins.insert(
+            "u1".to_string(),
+            KnownMatch {
+                source: Source::BpFlac,
+                chosen: Some(Row {
+                    id: Some("ti_1".into()),
+                    ..Default::default()
+                }),
+                tier: Some(MatchTier::Weak),
+                format: "flac".into(),
+                reason: "pinned".into(),
+            },
+        );
+        save_pins(&path, &pins).unwrap();
+        let back = load_pins(&path);
+        assert_eq!(back.len(), 1);
+        let g = back.get("u1").unwrap();
+        assert_eq!(g.source, Source::BpFlac);
+        assert_eq!(g.chosen.as_ref().and_then(|c| c.id.as_deref()), Some("ti_1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -131,6 +131,14 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
   row 007) that survives re-resolves.
 - **Acceptance:** provider-down restart → matches survive; a pinned row
   survives; a deliberate re-resolve can still replace unpinned rows.
+- **Implemented 19:30 (no tag — a feature, not a release).** The
+  plan doc is read back on start: `load_known` keeps the last plan's
+  non-Skip rows keyed by SC permalink, `merge_routed` overlays them
+  onto a fresh resolve (pin > fresh match > old known; the old plan
+  still shows rows the new resolve never saw). Pins live in a sibling
+  `bp-plan-pins.json`, toggled per row from the verdict card. Seven
+  unit tests pin the merge; the live acceptance ride is the next
+  restart (provider down) plus a pin toggle on a real row.
 
 ### R3 — Library & dedup
 
@@ -220,3 +228,4 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
 | 2027-01-02 | In-flight probe round (18:58): watcher alive at poll 58/72 (timeout ~20:08); tidal still down - trace shape changed from EMPTY/DISABLED to all four non-BP providers NOT_FOUND, conclusion unchanged (beatport FALLBACK_ACCEPTED). New probe `_probe\check_misroutes.pyw`: both misroute queries return Beatport rows (Samuel Moriero - WATCH OUT = 23288829, Vlace, KSN - Hurt You = 29874833) - engine side of the re-run is healthy; with the unit-pinned v0.2.1 gate rescue, only the GUI re-run itself remains open. |
 | 2027-01-02 | R1 built + shipped (19:02): verdict card live - `PlanRow` carries `Gates`, the strip's middle card paints the per-gate states (credit / identity / remix / duration with Δ / year / ISRC) plus score·pool footer and swap/reason notes, Accept BP / Reject → SC act on weak-pending rows, and a toggleable inspector lists the candidate rows behind the score with their per-row states; the plan doc gains the `rows[]` per-row detail. check clean, 228 tests + 6 ignored pass, release build 19:02, relaunched (pid 12904, resolving the 21-track playlist). Still open: eye-verification of the card on a real row + the re-run proof (engine down, watcher poll 59/72). |
 | 2027-01-02 | R1 verified live (19:16-19:20) - acceptance met. The 21-track playlist re-resolved on relaunch (pid 28628): row 006 THIS IS NOT HOUSE reproduced weak-pending (summary `weak_pending: 1`; gates fully evaluated - credit full / title exact / remix not_asked / duration off Δ76.0s / year+isrc unknown; 25 candidates, best 0.945). Verdict card eye-verified on the real row: header "WEAK · row #6 · pending", six state-coloured gate lines, and the three pending buttons [Accept BP] [Reject → SC] [candidates] all render - the earlier "no buttons" capture was a post-Accept state, not a render gap. Re-run proof: Hurt You (row 3) + WATCH OUT (row 10) land as BP FLAC. TIDAL still down (watcher poll 62/72 @19:16; tidal_check 18:58: all four non-BP providers NOT_FOUND, beatport FALLBACK_ACCEPTED) - fallback proof taken: the two pinned tests (`source_label_maps_providers`, `bp_source_carries_the_variant_provider`) pass; provider-return note = watch_tidal.log + tidal_check.txt. Watcher runs to ~20:08; a tidal return auto-restarts bpdl for the live TIDAL card. |
+| 2027-01-02 | R2 built + shipped (19:30): plan persistence + per-row pinning. `bp-plan-last.json` is read back on start (`load_known` keeps non-Skip rows keyed by SC permalink), `merge_routed` overlays them onto a fresh resolve (pin > fresh match > old known; old-plan-only rows survive), pins live in sibling `bp-plan-pins.json` and toggle per row from the verdict card's new pin/pinned pill. 235 tests + 6 ignored pass, clippy clean, release build 19:30, relaunched (pid 29592). Live acceptance rides the next provider-down restart + a pin toggle. Tidal still down (watcher poll 64/72 @19:26). |

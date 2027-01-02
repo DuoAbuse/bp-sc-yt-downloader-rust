@@ -18,10 +18,11 @@ use crate::gate::{DurState, Gates, IsrcState, RemixState, YearState};
 use crate::links;
 use crate::matcher::{self, Batch};
 use crate::model::{MatchTier, PlanRow, Platform};
-use crate::plan::{source_label, Plan};
+use crate::plan::{source_label, KnownMatch, Plan, load_pins, pins_path, save_pins};
 use crate::routing::{Quota, Routed};
 use crate::tidy::{retag_rename, AskItem};
 use crate::tools;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
@@ -318,6 +319,10 @@ pub struct App {
     startup_log: Arc<Mutex<Vec<(String, String)>>>,
     /// The routed rows behind the current plan (empty for the mock).
     routed: Vec<Routed>,
+    /// The per-row pins (R2): entry URL → the locked variant. A pin wins
+    /// over every re-resolve; the verdict card pins/unpins the selected
+    /// row and the file lives beside the config (bp-plan-pins.json).
+    pins: HashMap<String, KnownMatch>,
     /// Pasted playlists mirrored from cfg (the rail list, newest first).
     playlists: Vec<SavedPlaylist>,
     /// Saved playlist urls still to resolve at startup, in rail order;
@@ -537,6 +542,7 @@ impl App {
             busy: false,
             rx: None,
             routed: Vec::new(),
+            pins: load_pins(&pins_path()),
             playlists: cfg.playlists.clone(),
             pl_queue: cfg.playlists.iter().map(|p| p.url.clone()).collect(),
             pending_pl: None,
@@ -2354,6 +2360,47 @@ fn paint_verdict(
     let (_, c3) = button_pill(ui, pal, next_x, by, label, pal.accent, "strip_insp");
     if c3 {
         *insp_open = !*insp_open;
+        ctx_repaint(ui);
+    }
+
+    // R2 pin (right-aligned in the control row): lock this row's chosen
+    // variant so a re-resolve can't replace it; a pin beats the
+    // outage-survival merge and the fresh match alike.
+    let pin_url = app
+        .routed
+        .get(app.sel)
+        .map(|r| r.entry.url.clone())
+        .unwrap_or_default();
+    let pinned = !pin_url.is_empty() && app.pins.contains_key(&pin_url);
+    let (plabel, pcol) = if pinned {
+        ("pinned", pal.weak)
+    } else {
+        ("pin", pal.accent)
+    };
+    let pw = btn_w(ui, plabel);
+    let (_, cp) = button_pill(ui, pal, vd_r.max.x - pad - pw, by, plabel, pcol, "strip_pin");
+    if cp && !pin_url.is_empty() {
+        let mut msg = String::new();
+        if let Some(r) = app.routed.get(app.sel) {
+            if pinned {
+                app.pins.remove(&pin_url);
+                msg = format!("[plan] #{} unpinned", r.idx);
+            } else {
+                let k = KnownMatch {
+                    source: r.source,
+                    chosen: r.chosen.clone(),
+                    tier: r.tier,
+                    format: r.format.clone(),
+                    reason: r.reason.clone(),
+                };
+                app.pins.insert(pin_url.clone(), k);
+                msg = format!("[plan] #{} pinned - {} {}", r.idx, r.source.label(), r.format);
+            }
+        }
+        if !msg.is_empty() {
+            app.log("ok", &msg);
+        }
+        let _ = save_pins(&pins_path(), &app.pins);
         ctx_repaint(ui);
     }
 }
