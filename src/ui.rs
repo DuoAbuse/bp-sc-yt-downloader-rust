@@ -1132,6 +1132,17 @@ impl eframe::App for App {
                 // so the strip starts at the same x it did. Order: segment,
                 // quota, sign-in, ghost, theme.
                 let mut x = rect.min.x + 14.0;
+                // version readout - compile-time CARGO_PKG_VERSION (the same
+                // string --version prints), dim and pill-less at the left
+                // edge: the native titlebar carries the name, this carries
+                // the number.
+                let ver = RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .size(11.0)
+                    .color(pal.text2)
+                    .monospace();
+                let vw = measure(ui, ver.clone());
+                paint_t(ui, x, cy, ver, vw + 4.0);
+                x += vw + 18.0;
                 // lane ghost + sign-in status (the ghost paints at the END
                 // of the strip, sized to the space left of the theme pin)
                 let mut ghost = bp_client::lane_status(&self.cfg.lane);
