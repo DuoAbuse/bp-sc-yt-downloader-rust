@@ -68,6 +68,27 @@ fn json_str(v: Option<&Value>) -> String {
     }
 }
 
+/// The stamp's date tag wants YYYYMMDD. The track target's date fields
+/// arrive in two shapes: ISO `2024-05-13T00:00:00Z` (published_at) and the
+/// US `06/01/2026 00:00:00` (release_date on the scraped-id target -
+/// Neckdivers reads 06/01/2026 for June 1). Normalize both; anything else
+/// is "".
+fn compact_date(s: &str) -> String {
+    if s.len() < 10 {
+        return String::new();
+    }
+    let head = &s[..10];
+    let hb = head.as_bytes();
+    let digits_or = |sep: u8| hb.iter().all(|b| b.is_ascii_digit() || *b == sep);
+    if hb[4] == b'-' && hb[7] == b'-' && digits_or(b'-') {
+        format!("{}{}{}", &head[..4], &head[5..7], &head[8..10])
+    } else if hb[2] == b'/' && hb[5] == b'/' && digits_or(b'/') {
+        format!("{}{}{}", &head[6..10], &head[..2], &head[3..5])
+    } else {
+        String::new()
+    }
+}
+
 impl ScClient {
     pub fn new() -> Self {
         Self {
@@ -200,41 +221,27 @@ impl ScClient {
                     .or_else(|| d.get("release_date"))
                     .or_else(|| d.get("created_at")),
             );
-            let year = if pub_.len() >= 4 && pub_.as_bytes()[..4].iter().all(|b| b.is_ascii_digit()) {
-                pub_[..4].to_string()
-            } else {
-                String::new()
-            };
-            // The stamp's date tag wants the compact ISO date (YYYYMMDD);
-            // published_at reads "2024-05-13T00:00:00Z".
-            let date = if pub_.len() >= 10 {
-                let digits: String = pub_[..10].chars().filter(|c| c.is_ascii_digit()).collect();
-                if digits.len() == 8 {
-                    digits
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
+            let date = compact_date(pub_.trim());
+            let year = date.get(..4).unwrap_or_default().to_string();
             // Go+/DRM: the transcodings are encrypted-hls streams — no
             // subscription, yt-dlp gets only the 30s preview (pyw's runtime
             // "Requested format is not available" signal, known here at
-            // plan time from the resolve).
+            // plan time from the resolve). The target wraps them under
+            // `media.transcodings` - an object property, not a media array
+            // (Neckdivers and CHERRY BLOSSOM both answer six
+            // cbc/ctr-encrypted-hls entries there); a bare media array is
+            // accepted as the fallback shape.
             let go_plus = d
                 .get("media")
-                .and_then(|m| m.as_array())
-                .map(|arr| {
-                    arr.iter().any(|m| {
-                        m.get("transcodings")
-                            .and_then(|t| t.as_array())
-                            .map(|ts| {
-                                ts.iter().any(|tc| {
-                                    json_str(tc.get("format").and_then(|f| f.get("protocol")))
-                                        .contains("encrypted")
-                                })
-                            })
-                            .unwrap_or(false)
+                .and_then(|m| {
+                    m.get("transcodings")
+                        .and_then(|t| t.as_array())
+                        .or_else(|| m.as_array())
+                })
+                .map(|ts| {
+                    ts.iter().any(|tc| {
+                        json_str(tc.get("format").and_then(|f| f.get("protocol")))
+                            .contains("encrypted")
                     })
                 })
                 .unwrap_or(false);
@@ -288,6 +295,17 @@ mod tests {
         assert_eq!(net::pct_encode("-_.~AZaz09"), "-_.~AZaz09");
     }
 
+    #[test]
+    fn compact_date_shapes() {
+        assert_eq!(compact_date("2024-05-13T00:00:00Z"), "20240513");
+        assert_eq!(compact_date("06/01/2026 00:00:00"), "20260601");
+        assert_eq!(compact_date("09/11/2026 00:00:00"), "20260911");
+        assert_eq!(compact_date("2026-06-01"), "20260601");
+        assert_eq!(compact_date("20260601"), "");
+        assert_eq!(compact_date(""), "");
+        assert_eq!(compact_date("not a date at all"), "");
+    }
+
     /// Live smoke: resolve one known track (real SC permalink from the
     /// regression corpus). Any path - api-v2 resolve or the oEmbed
     /// fallback - answers with a title, so the old `title || id.is_none()`
@@ -313,5 +331,19 @@ mod tests {
         let meta = sc.track_meta("https://soundcloud.com/tracks/2303196062");
         assert!(!meta.title.is_empty(), "tracks/ form must resolve by id");
         assert_eq!(meta.title, "SEXY KICKS");
+    }
+
+    /// A Go+ catalog track flags at plan time: Neckdivers serves only
+    /// cbc/ctr-encrypted-hls transcodings under media.transcodings, and
+    /// its release_date reads 06/01/2026 (US shape) for June 1.
+    #[test]
+    #[ignore]
+    fn live_go_plus_flags_encrypted_transcodings() {
+        let sc = ScClient::new();
+        let meta = sc.track_meta("https://soundcloud.com/tracks/2330927591");
+        assert_eq!(meta.title, "Neckdivers");
+        assert!(meta.go_plus, "Go+ track must flag");
+        assert_eq!(meta.date, "20260601");
+        assert_eq!(meta.year, "2026");
     }
 }

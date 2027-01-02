@@ -328,6 +328,10 @@ pub fn route_one(
         r.source = Source::Skip;
         r.sc_yt_expected = false;
         r
+    } else if entry.go_plus {
+        // Go+ rows deliver through YouTube (the SC transcodings are
+        // encrypted-hls), so the reason names the delivering platform.
+        sc_row(idx, entry, "no BP match → YouTube")
     } else {
         sc_row(idx, entry, "no BP match → SoundCloud")
     };
@@ -652,6 +656,24 @@ mod tests {
         );
         assert_eq!(r.source, Source::Skip);
         assert_eq!(r.reason, "no BP match → skipped (bp_only)");
+    }
+
+    #[test]
+    fn none_tier_go_plus_names_youtube() {
+        let mut q = Quota::default();
+        let mut e = entry("T");
+        e.go_plus = true;
+        let r = route_one(
+            &pol(),
+            "001",
+            &e,
+            Some(&res(MatchTier::None, Some("stream"), "no candidates")),
+            &mut q,
+            false,
+        );
+        assert_eq!(r.source, Source::Sc);
+        assert!(r.sc_yt_expected);
+        assert_eq!(r.reason, "no BP match → YouTube");
     }
 
     #[test]
