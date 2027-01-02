@@ -135,6 +135,17 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
     } else {
         Platform::SoundCloud
     };
+    // The entry's own platform, keyed on the pasted link's URL - routing
+    // does not move it: a SC-playlist row that matched a BP variant stays
+    // a SoundCloud upload. The compare bar's left card shows the upload,
+    // so its label reads this (the from badge reads the routed source).
+    let entry_plat = if r.entry.url.contains("youtu") {
+        Platform::YouTube
+    } else if r.entry.url.contains("beatport") {
+        Platform::Beatport
+    } else {
+        Platform::SoundCloud
+    };
 
     // 2.3.7 (v8): the pair title - a BP row's pair is the Beatport title
     // (name + mix name), an SC/YT row's is the upload's own. "Same
@@ -326,6 +337,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         idx: r.idx.parse::<usize>().unwrap_or(i + 1),
         from: src_plat,
         dl,
+        entry_plat,
         // the before cell keeps the RAW entry title (pyw 8146-8317: "the
         // before cell keeps the raw title and carries the mark"); pair_raw
         // is the after side's pair source - identical text for SC rows, the
@@ -755,6 +767,21 @@ mod tests {
         let p2 = plan_row(0, &r2, true, false);
         assert_eq!(p2.from, Platform::YouTube);
         assert_eq!(p2.dl, Platform::YouTube);
+        assert_eq!(p2.entry_plat, Platform::YouTube);
+
+        // The compare bar's left card labels the upload, not the delivery:
+        // a SC-playlist row that matched a BP variant is still a SoundCloud
+        // entry even though both badges read BP.
+        let p0 = plan_row(0, &routed_basic(), true, false);
+        assert_eq!(p0.from, Platform::Beatport);
+        assert_eq!(p0.dl, Platform::Beatport);
+        assert_eq!(p0.entry_plat, Platform::SoundCloud);
+
+        // A pasted Beatport link: the entry is Beatport too.
+        let mut r3 = routed_basic();
+        r3.entry.url = "https://beatport.com/track/x/1".into();
+        let p3 = plan_row(0, &r3, true, false);
+        assert_eq!(p3.entry_plat, Platform::Beatport);
     }
 
     #[test]

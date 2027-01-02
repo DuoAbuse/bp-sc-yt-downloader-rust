@@ -1990,10 +1990,12 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
     let y0 = st.min.y + pad;
     let h = st.height() - pad * 2.0;
 
-    // source card (left): the delivery as-is - SC or YouTube
+    // source card (left): the upload the row came from - the pasted link's
+    // platform (SC playlist, YT URL, BP link), not the delivery; a SC
+    // upload that matched a BP variant still labels SoundCloud here.
     let sc_r = egui::Rect::from_min_size(egui::pos2(x0, y0), Vec2::new(sc_w, h));
     card(ui, pal, sc_r);
-    let (plat_label, plat_col) = match row.dl {
+    let (plat_label, plat_col) = match row.entry_plat {
         Platform::SoundCloud => ("SOUNDCLOUD", pal.sc),
         Platform::YouTube => ("YOUTUBE", pal.yt),
         Platform::Beatport => ("BEATPORT", pal.bp),

@@ -168,6 +168,11 @@ pub struct PlanRow {
     /// Delivery badge: what the run will download (often Beatport; a
     /// Go+/DRM SC row or a pasted YT URL delivers YouTube).
     pub dl: Platform,
+    /// The platform of the pasted link the row came from, keyed on the
+    /// entry URL - a SC-playlist row that matched a BP variant is still a
+    /// SoundCloud upload. The compare bar's left card labels its content
+    /// (the upload) with this, not the delivery.
+    pub entry_plat: Platform,
     pub before: String,
     /// Index in `before` where the red span starts (the removed label);
     /// None = nothing cuts red. Byte index (pyw str-index equivalent).
