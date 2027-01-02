@@ -4,10 +4,14 @@
 // --version/--help still print when a console caller is attached.
 #![windows_subsystem = "windows"]
 
+mod archive;
 mod bp_auth;
 mod bp_client;
+mod bp_download;
 mod clean;
 mod config;
+mod download;
+mod download_yt;
 mod gate;
 mod identity;
 mod library;
@@ -19,6 +23,8 @@ mod net;
 mod plan;
 mod routing;
 mod sc_client;
+mod tags;
+mod tidy;
 mod tools;
 mod ui;
 
