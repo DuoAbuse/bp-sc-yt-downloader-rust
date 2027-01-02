@@ -216,5 +216,12 @@ pub struct PlanRow {
     /// too - so the strip's right card reads this and labels the delivery
     /// with the row's actual source instead of the lane name.
     pub bp_source: String,
+    /// The gate's full verdict surface (R1): the compare strip's verdict
+    /// card renders it per gate instead of the flat `why` string, and the
+    /// candidate inspector reads its rows. Some even on NONE (the gates ran
+    /// and rejected everything - the no-match card renders the rejection);
+    /// None only on delivery-only rows (SC/YT/gate lanes never searched),
+    /// where the verdict card degrades to the flat `why` render.
+    pub gates: Option<crate::gate::Gates>,
     pub weak_pending: bool,
 }

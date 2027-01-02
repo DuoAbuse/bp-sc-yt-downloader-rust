@@ -14,6 +14,7 @@ use crate::bp_auth;
 use crate::bp_client::{self, ProQuota};
 use crate::config::{Config, SavedPlaylist};
 use crate::download::{self, FailedItem, RunCtl, RunMsg, RunResult, RunSource};
+use crate::gate::{DurState, Gates, IsrcState, RemixState, YearState};
 use crate::links;
 use crate::matcher::{self, Batch};
 use crate::model::{MatchTier, PlanRow, Platform};
@@ -30,7 +31,10 @@ const RAIL_W: f32 = 268.0;
 const TOPBAR_H: f32 = 42.0;
 const LOG_H: f32 = 36.0;
 const PLANBAR_H: f32 = 44.0;
-const STRIP_H: f32 = 150.0;
+/// The compare strip is taller than phase 2's three title cards: the R1
+/// verdict card carries the per-gate breakdown and the candidate inspector
+/// opens as an overlay panel over the right-hand cards when requested.
+const STRIP_H: f32 = 212.0;
 const PITCH: f32 = 34.0;
 const HDR_H: f32 = 26.0;
 
@@ -334,6 +338,10 @@ pub struct App {
     prog_frac: Option<f64>,
     /// Failed tracks from the last run - retryable verbatim.
     failed: Vec<FailedItem>,
+    /// The candidate inspector's open state (R1): the verdict card's
+    /// "candidates" button toggles it; the overlay lists the selected
+    /// row's gate `rows` by selection order.
+    insp_open: bool,
     /// Uncensor chooser: the pending asks + per-ask choice (None = leave).
     asks: Vec<AskItem>,
     ask_choices: Vec<Option<usize>>,
@@ -539,6 +547,7 @@ impl App {
             prog_title: String::new(),
             prog_frac: None,
             failed: Vec::new(),
+            insp_open: false,
             asks: Vec::new(),
             ask_choices: Vec::new(),
             ask_open: false,
@@ -2054,6 +2063,10 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         card(ui, pal, st);
         return;
     };
+    // The inspector's toggle writes the flag through the paint (absolute
+    // painting, no widget tree) - read it back before the inspector
+    // overlay paints below.
+    let mut insp_open = app.insp_open;
 
     // Always three cards: source | verdict | delivery. The left card is the
     // pasted link's platform - where the row came from. The right card is
@@ -2089,78 +2102,32 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
     cy += text_h(ui, sc_t, sc_tw).max(16.0) + 4.0;
     paint_t(ui, sc_r.min.x + pad, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, sc_tw)).size(10.5).color(pal.text3).monospace(), sc_tw);
 
-    // verdict card (middle): empty when there is no BP match to judge
+    // verdict card (middle): the gate's verdict surface (R1). `gates`
+    // present = the matcher ran and this is its report - the per-gate
+    // breakdown renders (matched or not); absent = a delivery-only row
+    // (SC/YT/gate lane never searched) and the card degrades to the
+    // delivery label + flat why.
     let vd_r = egui::Rect::from_min_size(egui::pos2(sc_r.max.x + gap, y0), Vec2::new(vd_w, h));
     card(ui, pal, vd_r);
     let mut cy = vd_r.min.y + 16.0;
     let vx = vd_r.min.x + pad;
     paint_t(ui, vx, cy, RichText::new("VERDICT").size(9.5).color(pal.text3).strong().monospace(), vd_w);
     cy += 18.0;
-    if !row.bp_title.is_empty() {
-            if row.weak_pending {
-                let ver = RichText::new("WEAK \u{00b7} pending confirm").size(12.0).color(pal.weak).strong().monospace();
-                let ver_tw = vd_w - pad * 2.0;
-                paint_t(ui, vx, cy, ver.clone(), ver_tw);
-                cy += text_h(ui, ver, ver_tw).max(16.0) + 6.0;
-                // signature chips (single row, truncated)
-                let mut sx = vx;
-                let max_x = vd_r.max.x - pad;
-                for sig in row.why.split(';').map(str::trim).filter(|t| !t.is_empty()) {
-                    let t = RichText::new(sig).size(9.5).color(pal.text2).monospace();
-                    let w = measure(ui, t.clone()) + 12.0;
-                    if sx + w > max_x {
-                        break;
-                    }
-                    let cr = egui::Rect::from_min_size(egui::pos2(sx, cy - 8.5), Vec2::new(w, 17.0));
-                    pill(ui, cr, pal.band, Some(pal.line), 8.0);
-                    paint_t(ui, cr.min.x + 6.0, cy, t, w - 12.0);
-                    sx += w + 5.0;
-                }
-                // buttons bottom-left of card
-                let by = vd_r.max.y - 22.0;
-                let bx = vd_r.min.x + pad;
-                let (w1, c1) = button_pill(ui, pal, bx, by, "Accept BP", pal.green, "strip_acc");
-                if c1 {
-                    if let Some(r) = app.plan.rows.get_mut(app.sel) {
-                        r.tier = MatchTier::Strong;
-                        r.weak_pending = false;
-                    }
-                    app.log("ok", &format!("[plan] #{} weak accepted - BP {}", row.idx, row.bp_title));
-                    ctx_repaint(ui);
-                }
-                let (_, c2) = button_pill(ui, pal, bx + w1 + 8.0, by, "Reject \u{2192} SC", pal.red, "strip_rej");
-                if c2 {
-                    if let Some(r) = app.plan.rows.get_mut(app.sel) {
-                        r.tier = MatchTier::Exact;
-                        r.quota = "F \u{2192} SC".into();
-                        r.weak_pending = false;
-                    }
-                    app.log("ok", &format!("[plan] #{} weak rejected - SC fallback", row.idx));
-                    ctx_repaint(ui);
-                }
-            } else {
-                let tier_txt = match row.tier {
-                    MatchTier::Exact => "EXACT",
-                    MatchTier::Strong => "STRONG",
-                    MatchTier::Weak => "WEAK",
-                    MatchTier::None => "NONE",
-                };
-                let tier_col = match row.tier {
-                    MatchTier::Exact => pal.green,
-                    MatchTier::Strong => pal.blue,
-                    MatchTier::Weak => pal.weak,
-                    MatchTier::None => pal.text2,
-                };
-                let tier = RichText::new(tier_txt).size(12.0).color(tier_col).strong().monospace();
-                let tier_tw = vd_w - pad * 2.0;
-                paint_t(ui, vx, cy, tier.clone(), tier_tw);
-                cy += text_h(ui, tier, tier_tw).max(16.0) + 6.0;
-                let g = RichText::new(&row.why).size(10.5).color(pal.text2).monospace();
-                let gal = WidgetText::from(g)
-                    .into_galley(ui, Some(TextWrapMode::Extend), vd_w - pad * 2.0, FontSelection::Default);
-                let gy = gal.size().y;
-                ui.painter().galley(egui::pos2(vx, cy - gy / 2.0), gal, Color32::TRANSPARENT);
-            }
+    match row.gates.as_ref() {
+        Some(g) => paint_verdict(ui, pal, app, vd_r, row, g, &mut cy, &mut insp_open),
+        None => {
+            // delivery-only row: the flat why under the tier word (the
+            // phase-2 render), kept for rows the matcher never saw.
+            let tier = RichText::new(row.tier.as_str()).size(12.0).color(pal.text2).strong().monospace();
+            let tier_tw = vd_w - pad * 2.0;
+            paint_t(ui, vx, cy, tier.clone(), tier_tw);
+            cy += text_h(ui, tier, tier_tw).max(16.0) + 6.0;
+            let g = RichText::new(&row.why).size(10.5).color(pal.text2).monospace();
+            let gal = WidgetText::from(g)
+                .into_galley(ui, Some(TextWrapMode::Extend), vd_w - pad * 2.0, FontSelection::Default);
+            let gy = gal.size().y;
+            ui.painter().galley(egui::pos2(vx, cy - gy / 2.0), gal, Color32::TRANSPARENT);
+        }
     }
 
     // right card: the delivery - what the run actually downloads from. A
@@ -2218,6 +2185,240 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             row.sc_sub.clone()
         };
         paint_t(ui, bx, cy, RichText::new(fit1(ui, &sub, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
+    }
+
+    // the candidate inspector overlay (R1): over the right-hand cards when
+    // open, listing the gate's rows in selection order.
+    if insp_open {
+        paint_inspector(ui, pal, row.gates.as_ref(), st);
+    }
+    app.insp_open = insp_open;
+}
+
+/// One verdict-card line: label column + value column, state-coloured.
+/// `vx` is the card's left text edge, `cy` the line's centre (advanced by
+/// one row pitch). The dot column at the card's right edge repeats the
+/// state's colour so ok/fail reads at a glance without the text.
+fn verdict_line(ui: &Ui, pal: &Pal, vx: f32, cy: &mut f32, card_w: f32, label: &str, value: &str, col: Color32) {
+    let lab = RichText::new(label).size(9.5).color(pal.text3).monospace();
+    let tw = card_w * 0.30;
+    let val_w = card_w - tw - 18.0;
+    let val = fit1(ui, value, 10.5, val_w);
+    let v = RichText::new(&val).size(10.5).color(col).monospace();
+    paint_t(ui, vx, *cy, lab, tw);
+    paint_t(ui, vx + tw, *cy, v, val_w);
+    let mark = '\u{00b7}';
+    paint_t(ui, vx + card_w - 12.0, *cy, RichText::new(mark).size(10.5).color(col).monospace(), 12.0);
+    *cy += 17.0;
+}
+
+/// The verdict card's matched/unmatched body: header (tier + row idx),
+/// the per-gate lines, the score/pool footer, and the controls row
+/// (candidates toggle; Accept/Reject when a weak match pends). `cy`
+/// arrives below the VERDICT header and advances per painted line.
+fn paint_verdict(
+    ui: &mut Ui,
+    pal: &Pal,
+    app: &mut App,
+    vd_r: egui::Rect,
+    row: &PlanRow,
+    g: &Gates,
+    cy: &mut f32,
+    insp_open: &mut bool,
+) {
+    let pad = 12.0;
+    let card_w = vd_r.width() - pad * 2.0;
+    let vx = vd_r.min.x + pad;
+
+    // header: the tier word, the row it judges, the pending flag
+    let mut header = match row.tier {
+        MatchTier::Exact => "EXACT".to_string(),
+        MatchTier::Strong => "STRONG".to_string(),
+        MatchTier::Weak => "WEAK".to_string(),
+        MatchTier::None => "NO MATCH".to_string(),
+    };
+    header.push_str(&format!("  \u{00b7}  row #{}", row.idx));
+    if row.weak_pending {
+        header.push_str("  \u{00b7}  pending");
+    }
+    let hcol = match row.tier {
+        MatchTier::Exact => pal.green,
+        MatchTier::Strong => pal.blue,
+        MatchTier::Weak => pal.weak,
+        MatchTier::None => pal.text2,
+    };
+    let ht = RichText::new(&header).size(12.0).color(hcol).strong().monospace();
+    paint_t(ui, vx, *cy, ht.clone(), card_w);
+    *cy += text_h(ui, ht, card_w).max(16.0) + 5.0;
+
+    // per-gate lines. A NONE row's Gates still carries the states the
+    // gate computed before rejecting - the artist credit line is the
+    // row's own resolved credit, so it renders under the entry, and the
+    // reason_note (if any) lands in the footer.
+    let credit_val = if g.credit.is_empty() {
+        "credit unknown".to_string()
+    } else {
+        format!("credit {}", g.credit)
+    };
+    let credit_col = match g.credit.as_str() {
+        "full" | "token" => pal.green,
+        "partial" | "title" | "title_partial" => pal.weak,
+        "unknown" | "" => pal.text3,
+        _ => pal.text2,
+    };
+    verdict_line(ui, pal, vx, cy, card_w, "artist", &credit_val, credit_col);
+    let (idtxt, idcol): (&str, Color32) = if g.title_exact {
+        ("title exact", pal.green)
+    } else if g.identity {
+        ("same recording", pal.green)
+    } else {
+        ("title not identical", pal.text2)
+    };
+    verdict_line(ui, pal, vx, cy, card_w, "title", idtxt, idcol);
+    let edit_mismatch_txt = format!("edit mismatch: SC {} vs BP {}", g.edit_sc, g.edit_bp);
+    let (rm_txt, rm_col) = match g.remix {
+        RemixState::Aligned => ("remix aligned", pal.green),
+        RemixState::Conflict if g.edit_mismatch => (edit_mismatch_txt.as_str(), pal.red),
+        RemixState::Conflict => ("remix conflict", pal.weak),
+        RemixState::Bare => ("no edit asked", pal.text3),
+        RemixState::NotAsked => ("edit not asked", pal.text3),
+    };
+    verdict_line(ui, pal, vx, cy, card_w, "remix", rm_txt, rm_col);
+    let dur_ok_txt = format!("duration ok  (Δ {:.1}s)", g.dur_diff.unwrap_or(0.0));
+    let dur_near_txt = format!("duration near  (Δ {:.1}s)", g.dur_diff.unwrap_or(0.0));
+    let dur_off_txt = format!("duration off  (Δ {:.1}s)", g.dur_diff.unwrap_or(0.0));
+    let (dur_txt, dur_col) = match g.duration {
+        DurState::Ok => (dur_ok_txt.as_str(), pal.green),
+        DurState::Near => (dur_near_txt.as_str(), pal.weak),
+        DurState::Off => (dur_off_txt.as_str(), pal.red),
+        DurState::Unknown => ("duration unknown", pal.text3),
+    };
+    verdict_line(ui, pal, vx, cy, card_w, "duration", dur_txt, dur_col);
+    let (yr_txt, yr_col) = match g.year {
+        YearState::Ok => ("year ok", pal.green),
+        YearState::Mismatch => ("year mismatch", pal.weak),
+        YearState::Unknown => ("year unknown", pal.text3),
+    };
+    verdict_line(ui, pal, vx, cy, card_w, "year", yr_txt, yr_col);
+    let (is_txt, is_col) = match g.isrc {
+        IsrcState::Match => ("isrc match", pal.green),
+        IsrcState::Diff => ("isrc diff", pal.red),
+        IsrcState::Unknown => ("isrc unknown", pal.text3),
+    };
+    verdict_line(ui, pal, vx, cy, card_w, "isrc", is_txt, is_col);
+
+    // footer: score + pool context, then the swap / reason notes
+    let foot = format!("score {:.2}  \u{00b7}  pool {}/{}", g.score, g.pool, g.n_candidates);
+    let ft = RichText::new(foot).size(9.5).color(pal.text3).monospace();
+    paint_t(ui, vx, *cy, ft.clone(), card_w);
+    *cy += text_h(ui, ft, card_w).max(13.0) + 3.0;
+    if let Some(s) = &g.swap {
+        let stt = RichText::new(fit1(ui, s, 9.5, card_w)).size(9.5).color(pal.text2).monospace();
+        paint_t(ui, vx, *cy, stt.clone(), card_w);
+        *cy += text_h(ui, stt, card_w).max(13.0) + 2.0;
+    }
+    if let Some(n) = &g.reason_note {
+        let nt = RichText::new(fit1(ui, n, 9.5, card_w)).size(9.5).color(pal.weak).monospace();
+        paint_t(ui, vx, *cy, nt.clone(), card_w);
+        *cy += text_h(ui, nt, card_w).max(13.0) + 2.0;
+    }
+
+    // controls: Accept/Reject (weak pending), then the candidates toggle
+    let by = vd_r.max.y - 22.0;
+    let bx = vd_r.min.x + pad;
+    let mut next_x = bx;
+    if row.weak_pending {
+        let (w1, c1) = button_pill(ui, pal, next_x, by, "Accept BP", pal.green, "strip_acc");
+        if c1 {
+            if let Some(r) = app.plan.rows.get_mut(app.sel) {
+                r.tier = MatchTier::Strong;
+                r.weak_pending = false;
+            }
+            app.log("ok", &format!("[plan] #{} weak accepted - BP {}", row.idx, row.bp_title));
+            ctx_repaint(ui);
+        }
+        next_x += w1 + 8.0;
+        let (w2, c2) = button_pill(ui, pal, next_x, by, "Reject \u{2192} SC", pal.red, "strip_rej");
+        if c2 {
+            if let Some(r) = app.plan.rows.get_mut(app.sel) {
+                r.tier = MatchTier::Exact;
+                r.quota = "F \u{2192} SC".into();
+                r.weak_pending = false;
+            }
+            app.log("ok", &format!("[plan] #{} weak rejected - SC fallback", row.idx));
+            ctx_repaint(ui);
+        }
+        next_x += w2 + 8.0;
+    }
+    let label = if *insp_open { "hide candidates" } else { "candidates" };
+    let (_, c3) = button_pill(ui, pal, next_x, by, label, pal.accent, "strip_insp");
+    if c3 {
+        *insp_open = !*insp_open;
+        ctx_repaint(ui);
+    }
+}
+
+/// The candidate inspector: the gate's per-candidate verdicts (R1's
+/// RowInfo mirror finally read), in selection order, over the right-hand
+/// cards of the strip.
+fn paint_inspector(ui: &mut Ui, pal: &Pal, gates: Option<&Gates>, st: egui::Rect) {
+    let pad = 12.0;
+    let r = egui::Rect::from_min_max(
+        egui::pos2(st.min.x + 4.0, st.max.y - 320.0),
+        egui::pos2(st.max.x - 4.0, st.max.y - 4.0),
+    );
+    // overlay panel
+    ui.painter()
+        .rect_filled(r, Rounding::same(8.0), pal.bg2);
+    ui.painter()
+        .rect_stroke(r, Rounding::same(8.0), Stroke::new(1.0_f32, pal.line));
+    let x = r.min.x + pad;
+    let mut cy = r.min.y + 16.0;
+    let hdr = RichText::new("CANDIDATES").size(9.5).color(pal.text3).strong().monospace();
+    paint_t(ui, x, cy, hdr, r.width());
+    cy += 18.0;
+    let Some(g) = gates else {
+        paint_t(ui, x, cy, RichText::new("no candidates recorded").size(10.5).color(pal.text3).monospace(), r.width() - pad * 2.0);
+        return;
+    };
+    if g.rows.is_empty() {
+        paint_t(ui, x, cy, RichText::new("search returned no rows").size(10.5).color(pal.text3).monospace(), r.width() - pad * 2.0);
+        return;
+    }
+    // columns: score / id / title+mix / artist / states
+    let row_h = 17.0;
+    let max_rows = ((r.height() - 40.0) / row_h).floor() as usize;
+    let shown = g.rows.iter().take(max_rows.min(24));
+    let tw = r.width() - pad * 2.0;
+    for (n, ri) in shown.enumerate() {
+        let bg = if n % 2 == 0 { pal.band } else { pal.bg2 };
+        ui.painter()
+            .rect_filled(egui::Rect::from_min_size(egui::pos2(x - 4.0, cy - 9.0), Vec2::new(tw + 8.0, row_h)), Rounding::same(3.0), bg);
+        let states = format!(
+            "{} {} {} {}",
+            ri.remix.as_str(),
+            ri.duration_state.as_str(),
+            ri.year_state.as_str(),
+            ri.isrc.as_str(),
+        );
+        let title = if ri.mix_name.is_empty() {
+            ri.title.clone()
+        } else {
+            format!("{} ({})", ri.title, ri.mix_name)
+        };
+        let line = format!(
+            "{:.3}  {}  {}  \u{00b7}  {}",
+            ri.score,
+            ri.id.as_deref().unwrap_or("-"),
+            title,
+            states,
+        );
+        let t = RichText::new(fit1(ui, &line, 10.0, tw - 8.0)).size(10.0).color(pal.text2).monospace();
+        paint_t(ui, x, cy, t, tw - 8.0);
+        cy += row_h;
+    }
+    if g.rows.len() > max_rows.min(24) {
+        paint_t(ui, x, cy, RichText::new(format!("{} of {} rows shown", max_rows.min(24), g.rows.len())).size(9.5).color(pal.text3).monospace(), tw);
     }
 }
 

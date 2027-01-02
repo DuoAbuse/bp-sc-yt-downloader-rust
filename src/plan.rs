@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::clean::{clean_freedl_title, uncensor_title};
 use crate::config::Config;
-use crate::gate::Gates;
+use crate::gate::{Gates, RowInfo};
 use crate::library::Library;
 use crate::model::{MatchTier, PlanRow, Platform, Row, ScEntry};
 use crate::routing::{self, Policy, Quota, Routed};
@@ -376,6 +376,12 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         bp_sub1,
         bp_sub2,
         bp_source: cv.source.clone(),
+        // R1: the gate surface rides the plan row - the verdict card
+        // renders it per gate instead of the flat `why`, and the candidate
+        // inspector reads its rows. Cloned once per row; the plan is built
+        // once per resolve and every mutation afterwards touches the
+        // table's copy, not this.
+        gates: r.gates.clone(),
         // build()'s conf defaults every BP row to accepted, so the pending
         // flag (not !conf) is what marks a weak match awaiting confirm -
         // the same predicate the weak_pending tally keys on.
@@ -454,9 +460,37 @@ fn gates_json(g: &Option<Gates>) -> Value {
                 "swap": g.swap,
                 "lane": g.lane,
                 "reason_note": g.reason_note,
+                // R1: the phase-3 row inspector's per-candidate verdicts,
+                // selected-order (pool head first) - was the one part of
+                // the gate surface the document dropped.
+                "rows": row_infos_json(&g.rows),
             })
         }
     }
+}
+
+fn row_infos_json(rows: &[RowInfo]) -> Value {
+    rows.iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "title": r.title,
+                "mix_name": r.mix_name,
+                "artist": r.artist,
+                "duration": r.duration,
+                "year": r.year,
+                "credit": r.credit,
+                "identity": r.identity,
+                "remix": r.remix.as_str(),
+                "duration_state": r.duration_state.as_str(),
+                "year_state": r.year_state.as_str(),
+                "isrc": r.isrc.as_str(),
+                "title_exact": r.title_exact,
+                "author_ok": r.author_ok,
+                "score": r.score,
+            })
+        })
+        .collect()
 }
 
 fn entry_json(e: &ScEntry) -> Value {
