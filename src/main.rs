@@ -17,7 +17,6 @@ mod identity;
 mod library;
 mod links;
 mod matcher;
-mod mock;
 mod model;
 mod net;
 mod plan;

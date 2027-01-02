@@ -16,7 +16,6 @@ use crate::config::{Config, SavedPlaylist};
 use crate::download::{self, FailedItem, RunCtl, RunMsg, RunResult, RunSource};
 use crate::links;
 use crate::matcher::{self, Batch};
-use crate::mock;
 use crate::model::{MatchTier, PlanRow, Platform};
 use crate::plan::Plan;
 use crate::routing::{Quota, Routed};
@@ -311,6 +310,9 @@ pub struct App {
     routed: Vec<Routed>,
     /// Pasted playlists mirrored from cfg (the rail list, newest first).
     playlists: Vec<SavedPlaylist>,
+    /// Saved playlist urls still to resolve at startup, in rail order;
+    /// drained one batch at a time by resume_playlists.
+    pl_queue: Vec<String>,
     /// The single playlist url whose arriving plan backfills title+count.
     pending_pl: Option<String>,
     /// Vertical scroll offset (px) of the plan table body.
@@ -465,7 +467,7 @@ impl App {
         } else {
             None
         };
-        Self {
+        let mut app = Self {
             startup_log: {
                 // pyw _startup_updates (L13818) + grill q5/q13 install-if-
                 // missing: one best-effort startup pass - ensure both tools
@@ -511,17 +513,18 @@ impl App {
             rb_folder: cfg.rekordbox_folder.clone(),
             url: String::new(),
             plan: Plan {
-                rows: mock::rows(),
+                rows: Vec::new(),
                 doc: None,
                 conf: vec![true; 8],
             },
             sel: 0,
             accepted: false,
-            log: mock::log(),
+            log: Vec::new(),
             busy: false,
             rx: None,
             routed: Vec::new(),
             playlists: cfg.playlists.clone(),
+            pl_queue: cfg.playlists.iter().map(|p| p.url.clone()).collect(),
             pending_pl: None,
             tab_scroll: 0.0,
             run_busy: false,
@@ -544,6 +547,34 @@ impl App {
             pro_verified: None,
             pro_rx,
             cfg,
+        };
+        // saved playlists resolve at startup, so a persisted rail is
+        // plan-ready (and downloadable) without re-pasting; the old mock
+        // seed made a stale 8-row table look planned while Download
+        // stayed grey behind the empty `routed`
+        app.resume_playlists();
+        app
+    }
+
+    /// Resolve the next saved playlist still waiting in the startup
+    /// queue (`pl_queue`, seeded from cfg.playlists; the matcher-worker
+    /// arrival handler calls this again until the queue drains).
+    /// Sequential - one batch per playlist - so each rail chip gets its
+    /// own exact track count backfilled by the pending_pl handler.
+    fn resume_playlists(&mut self) {
+        while let Some(u) = self.pl_queue.first().cloned() {
+            self.pl_queue.remove(0);
+            let mut parsed = links::parse_urls(&u);
+            if let Some(l) = parsed.drain(..).next() {
+                self.pending_pl = Some(u);
+                let (tx, rx) = mpsc::channel();
+                self.rx = Some(rx);
+                self.busy = true;
+                self.log("info", "[plan] resuming saved playlist - resolving");
+                let cfg = self.cfg.clone();
+                std::thread::spawn(move || matcher::run_batch(&cfg, vec![l], tx));
+                return;
+            }
         }
     }
 
@@ -908,6 +939,8 @@ impl eframe::App for App {
                             self.cfg.save();
                         }
                     }
+                    // the startup queue may hold more saved playlists
+                    self.resume_playlists();
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     // keep the UI hot while the worker resolves
