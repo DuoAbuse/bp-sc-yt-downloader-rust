@@ -1549,6 +1549,22 @@ impl CentralPanelish {
                         app.tab_scroll = (app.tab_scroll + d).clamp(0.0, max_off);
                     }
                 }
+                // overlay scrollbar: allocated before the rows so a click
+                // on the thumb does not also select the row beneath it
+                let sb_on = max_off > 0.0 && n > 0;
+                let sb_w = 6.0_f32;
+                let (sb_track, sb_resp) = if sb_on {
+                    let track = egui::Rect::from_min_max(
+                        egui::pos2(body.max.x - sb_w - 3.0, body.min.y + 3.0),
+                        egui::pos2(body.max.x - 3.0, body.max.y - 3.0),
+                    );
+                    let resp = ui.interact(track, ui.make_persistent_id("tab_scrollbar"), egui::Sense::drag());
+                    (track, resp)
+                } else {
+                    let dead = egui::Rect::from_min_size(egui::pos2(-100.0, -100.0), egui::vec2(0.0, 0.0));
+                    (dead, ui.interact(dead, ui.make_persistent_id("tab_scrollbar"), egui::Sense::drag()))
+                };
+                let sb_hot = sb_resp.hovered() || sb_resp.dragged();
                 let prev_clip = ui.clip_rect();
                 ui.set_clip_rect(body);
                 for (i, row) in rows.iter().enumerate() {
@@ -1591,11 +1607,46 @@ impl CentralPanelish {
                         );
                     }
                     paint_row(ui, pal, row, r, cols);
-                    if resp.clicked() {
+                    if resp.clicked() && !sb_hot {
                         app.sel = i;
                     }
                 }
                 ui.set_clip_rect(prev_clip);
+
+                if sb_on {
+                    // thumb height = visible fraction of the content;
+                    // position follows tab_scroll through max_off
+                    let frac = (body.height() / (n as f32 * PITCH)).clamp(0.1, 1.0);
+                    let thumb_h = sb_track.height() * frac;
+                    let thumb = egui::Rect::from_min_size(
+                        egui::pos2(
+                            sb_track.min.x,
+                            sb_track.min.y + (app.tab_scroll / max_off) * (sb_track.height() - thumb_h),
+                        ),
+                        Vec2::new(sb_w, thumb_h),
+                    );
+                    ui.painter().rect_filled(
+                        sb_track,
+                        Rounding::same(sb_w * 0.5),
+                        Color32::from_rgba_unmultiplied(pal.line.r(), pal.line.g(), pal.line.b(), 60),
+                    );
+                    let thumb_col = if sb_resp.dragged() {
+                        Color32::from_rgba_unmultiplied(pal.text2.r(), pal.text2.g(), pal.text2.b(), 215)
+                    } else if sb_resp.hovered() {
+                        Color32::from_rgba_unmultiplied(pal.text2.r(), pal.text2.g(), pal.text2.b(), 170)
+                    } else {
+                        Color32::from_rgba_unmultiplied(pal.text2.r(), pal.text2.g(), pal.text2.b(), 115)
+                    };
+                    ui.painter().rect_filled(thumb, Rounding::same(sb_w * 0.5), thumb_col);
+                    if sb_resp.dragged() {
+                        let pos = ui.input(|i| i.pointer.latest_pos());
+                        if let Some(p) = pos {
+                            let span = (sb_track.height() - thumb_h).max(1.0);
+                            let f = (p.y - sb_track.min.y - thumb_h * 0.5) / span;
+                            app.tab_scroll = (f * max_off).clamp(0.0, max_off);
+                        }
+                    }
+                }
 
                 // ---- compare strip (the run's progress strip replaces
                 // it while a download is in flight)
