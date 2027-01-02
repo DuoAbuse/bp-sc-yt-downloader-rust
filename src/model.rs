@@ -196,5 +196,11 @@ pub struct PlanRow {
     pub bp_title: String,
     pub bp_sub1: String,
     pub bp_sub2: String,
+    /// The chosen variant's raw provider string ("tidal", "beatport", ""
+    /// when there is no candidate). The pro lane delivers whatever the
+    /// engine's search hit was - the engine's catalog reaches TIDAL/QOBUZ/...
+    /// too - so the strip's right card reads this and labels the delivery
+    /// with the row's actual source instead of the lane name.
+    pub bp_source: String,
     pub weak_pending: bool,
 }

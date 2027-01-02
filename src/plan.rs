@@ -99,6 +99,23 @@ fn rev_note_suffix(why: String, rev_note: &str) -> String {
 /// preview's rev machinery (`rev_kind`/`rev_note` arrive empty until the
 /// review phase wires `_plan_rev` in).
 ///
+/// Display name for the provider a chosen variant came from. The pro lane
+/// delivers whatever the engine's search hit was - mostly Beatport, but the
+/// engine's catalog also reaches TIDAL/QOBUZ/... - so the strip's right card
+/// labels the row's actual source instead of the lane name. Empty or
+/// "beatport" keeps the lane name; an unknown provider shows uppercased.
+pub fn source_label(src: &str) -> String {
+    match src.trim().to_ascii_lowercase().as_str() {
+        "" | "beatport" => "BEATPORT".into(),
+        "tidal" => "TIDAL".into(),
+        "spotify" => "SPOTIFY".into(),
+        "amazon" => "AMAZON".into(),
+        "qobuz" => "QOBUZ".into(),
+        "deezer" => "DEEZER".into(),
+        other => other.to_uppercase(),
+    }
+}
+
 /// `conf` — the row's accepted state (BP rows and pending weak default
 /// true, 2.2.69); `is_dup` — the folder probe answered.
 pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
@@ -352,6 +369,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         bp_title,
         bp_sub1,
         bp_sub2,
+        bp_source: cv.source.clone(),
         // build()'s conf defaults every BP row to accepted, so the pending
         // flag (not !conf) is what marks a weak match awaiting confirm -
         // the same predicate the weak_pending tally keys on.
@@ -766,6 +784,33 @@ mod tests {
         r3.entry.url = "https://beatport.com/track/x/1".into();
         let p3 = plan_row(0, &r3, true, false);
         assert_eq!(p3.entry_plat, Platform::Beatport);
+    }
+
+    #[test]
+    fn source_label_maps_providers() {
+        // the strip's right card labels the delivery's actual provider: the
+        // pro lane's engine hit can come from TIDAL, not beatport.com.
+        assert_eq!(source_label("tidal"), "TIDAL");
+        assert_eq!(source_label("beatport"), "BEATPORT");
+        assert_eq!(source_label(""), "BEATPORT");
+        assert_eq!(source_label("  Qobuz "), "QOBUZ");
+        assert_eq!(source_label("deezer"), "DEEZER");
+        assert_eq!(source_label("some new source"), "SOME NEW SOURCE");
+    }
+
+    #[test]
+    fn bp_source_carries_the_variant_provider() {
+        let mut r = routed_basic();
+        r.chosen.as_mut().unwrap().source = "tidal".into();
+        let p = plan_row(0, &r, true, false);
+        assert_eq!(p.bp_source, "tidal");
+        assert!(!p.bp_title.is_empty());
+
+        // no candidate: no provider to label.
+        let mut r2 = routed_basic();
+        r2.chosen = None;
+        let p2 = plan_row(0, &r2, false, false);
+        assert_eq!(p2.bp_source, "");
     }
 
     #[test]

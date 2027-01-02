@@ -17,7 +17,7 @@ use crate::download::{self, FailedItem, RunCtl, RunMsg, RunResult, RunSource};
 use crate::links;
 use crate::matcher::{self, Batch};
 use crate::model::{MatchTier, PlanRow, Platform};
-use crate::plan::Plan;
+use crate::plan::{source_label, Plan};
 use crate::routing::{Quota, Routed};
 use crate::tidy::{retag_rename, AskItem};
 use crate::tools;
@@ -1967,9 +1967,10 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
 
     // Always three cards: source | verdict | delivery. The left card is the
     // pasted link's platform - where the row came from. The right card is
-    // what the run downloads from: BEATPORT for a match, SOUNDCLOUD for an
-    // SC fallback, YOUTUBE for a DRM/Go+ flip or a pasted YT URL. The
-    // verdict stays empty on delivery-only rows.
+    // what the run downloads from: the chosen variant's provider for a match
+    // (the pro lane's engine hit can come from TIDAL, not beatport.com),
+    // SOUNDCLOUD for an SC fallback, YOUTUBE for a DRM/Go+ flip or a pasted
+    // YT URL. The verdict stays empty on delivery-only rows.
     let total_w = st.width() - pad * 2.0;
     let sc_w = total_w * 0.30;
     let vd_w = total_w * 0.34;
@@ -2073,16 +2074,26 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
     }
 
     // right card: the delivery - what the run actually downloads from. A
-    // BP match shows the chosen variant; an SC fallback or a YT flip shows
-    // the upload's cleansed title and credit line under the delivery's
-    // platform label.
+    // match shows the chosen variant under its own provider's label (the
+    // pro lane's engine hit can come from TIDAL, not beatport.com); an SC
+    // fallback or a YT flip shows the upload's cleansed title and credit
+    // line under the delivery's platform label.
     let bp_r = egui::Rect::from_min_size(egui::pos2(vd_r.max.x + gap, y0), Vec2::new(bp_w, h));
     card(ui, pal, bp_r);
     let mut cy = bp_r.min.y + 16.0;
     let bp_tw = bp_w - pad * 2.0;
     let bx = bp_r.min.x + pad;
     if !row.bp_title.is_empty() {
-        paint_t(ui, bx, cy, RichText::new("BEATPORT").size(9.5).color(pal.bp).strong().monospace(), bp_w);
+        let label = source_label(&row.bp_source);
+        let col = match label.as_str() {
+            "TIDAL" => pal.text,
+            "SPOTIFY" => pal.green,
+            "AMAZON" => pal.weak,
+            "QOBUZ" => pal.sc,
+            "DEEZER" => pal.blue,
+            _ => pal.bp,
+        };
+        paint_t(ui, bx, cy, RichText::new(label).size(9.5).color(col).strong().monospace(), bp_w);
         cy += 20.0;
         let bp_t = RichText::new(fit1(ui, &row.bp_title, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
         paint_t(ui, bx, cy, bp_t.clone(), bp_tw);
