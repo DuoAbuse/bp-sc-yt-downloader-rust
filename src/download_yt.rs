@@ -1159,7 +1159,10 @@ mod tests {
 
     #[test]
     fn flac_opts_carry_extract_audio() {
-        let c = cfg();
+        // pin the format: the config default is "auto" (per-source best),
+        // and this test is about the FLAC mapping, not the default
+        let mut c = cfg();
+        c.format = "flac".into();
         let o = yt_opts(&c, None, Path::new(r"C:\Music\PL"), None, "sc");
         let j = o.args.join(" ");
         assert!(j.contains("--extract-audio"), "{j}");

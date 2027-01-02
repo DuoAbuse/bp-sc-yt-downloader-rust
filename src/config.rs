@@ -37,7 +37,7 @@ pub struct Config {
     /// Pasted playlists, newest first (pyw's playlist rail, persisted).
     pub playlists: Vec<SavedPlaylist>,
     // Output
-    pub format: String,       // flac | mp3 | m4a | opus | keep | mp4
+    pub format: String,       // auto | flac | mp3 | m4a | opus | keep | mp4
     pub quality: String,      // best | 320 | 256 | 192 | 128
     pub mp3_bitrate: String,  // mp3 only
     pub embed_tags: bool,
@@ -85,7 +85,7 @@ impl Default for Config {
             save_to: r"C:\Music".into(),
             subfolder_per_playlist: true,
             playlists: Vec::new(),
-            format: "flac".into(),
+            format: "auto".into(),
             quality: "best".into(),
             mp3_bitrate: "320".into(),
             embed_tags: true,
