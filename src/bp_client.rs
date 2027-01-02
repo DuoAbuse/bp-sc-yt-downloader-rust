@@ -1771,7 +1771,7 @@ pub fn search_candidates(
     cfg: &Config,
     entry: &ScEntry,
     cache: &mut BpCache,
-    mut log: Option<&mut dyn FnMut(&str)>,
+    log: &mut Option<&mut dyn FnMut(&str)>,
 ) -> (Option<String>, Vec<Row>) {
     let q = gate::build_query(entry);
     if q.is_empty() {
@@ -1865,16 +1865,61 @@ pub fn search_candidates(
     (used, rows)
 }
 
+const EMPTY_SEARCH_RETRY_MS: u64 = 2000;
+
+/// The 2027-01-02 flap class: the engine answered 0 rows for every one of
+/// 14 consecutive searches while it flapped under the plan's burst of 22,
+/// then the identical queries returned rows minutes later — an empty answer
+/// was a sick engine, never a verdict. One retry with backoff when the
+/// search came back empty, evicting the cached empty first (the retry
+/// would otherwise read it straight back); the empty-query short-circuit
+/// never retries.
+fn search_with_one_retry(
+    entry: &ScEntry,
+    cache: &mut BpCache,
+    backoff: Duration,
+    // log travels as &mut Option (not a deref'd reborrow): an HRTB
+    // application unifies the object bound rigidly and drags the whole
+    // parameter lifetime into the borrow; passed this way each attempt
+    // call reborrows only for itself and forwards it straight into
+    // search_candidates.
+    mut attempt: impl FnMut(
+        &mut BpCache,
+        &mut Option<&mut dyn FnMut(&str)>,
+    ) -> (Option<String>, Vec<Row>),
+    log: &mut Option<&mut dyn FnMut(&str)>,
+) -> (Option<String>, Vec<Row>) {
+    let (used, rows) = attempt(cache, log);
+    if !rows.is_empty() || gate::build_query(entry).is_empty() {
+        return (used, rows);
+    }
+    cache.map.remove(&gate::cache_key(entry));
+    if let Some(l) = log.as_mut() {
+        l(&format!(
+            "bp_match: empty search - one retry after {} ms backoff",
+            backoff.as_millis()
+        ));
+    }
+    std::thread::sleep(backoff);
+    attempt(cache, log)
+}
+
 /// py match_bp: search + gate in one call; stamps lane/query/candidate
 /// count onto the gate result.
 pub fn match_entry(
     cfg: &Config,
     entry: &ScEntry,
     cache: &mut BpCache,
-    log: Option<&mut dyn FnMut(&str)>,
+    mut log: Option<&mut dyn FnMut(&str)>,
 ) -> GateResult {
     let q = gate::build_query(entry);
-    let (used, rows) = search_candidates(cfg, entry, cache, log);
+    let (used, rows) = search_with_one_retry(
+        entry,
+        cache,
+        Duration::from_millis(EMPTY_SEARCH_RETRY_MS),
+        |c, l| search_candidates(cfg, entry, c, l),
+        &mut log,
+    );
     let mut res = gate::gate(entry, &rows, entry.duration);
     res.lane = used;
     res.query = q;
@@ -2251,7 +2296,7 @@ mod tests {
     fn search_candidates_empty_entry_short_circuits() {
         let cfg = Config::default();
         let mut cache = BpCache::new();
-        let (used, rows) = search_candidates(&cfg, &ScEntry::default(), &mut cache, None);
+        let (used, rows) = search_candidates(&cfg, &ScEntry::default(), &mut cache, &mut None);
         assert_eq!(used, None);
         assert!(rows.is_empty());
         assert!(cache.is_empty());
@@ -2267,7 +2312,7 @@ mod tests {
         let mut cache = BpCache::new();
         cache.map.insert(key, (Some("pro".into()), vec![row.clone()]));
         // pro lane would hit the network; the cache must answer first
-        let (used, rows) = search_candidates(&cfg, &e, &mut cache, None);
+        let (used, rows) = search_candidates(&cfg, &e, &mut cache, &mut None);
         assert_eq!(used.as_deref(), Some("pro"));
         assert_eq!(rows, vec![row]);
     }
@@ -2281,6 +2326,108 @@ mod tests {
         assert_eq!(res.query, "");
         assert_eq!(res.lane, None);
         assert_eq!(res.n_candidates, 0);
+    }
+
+    // -- empty-search retry (the 2027-01-02 flap class) ----------------------
+
+    #[test]
+    fn empty_search_retries_once_after_evicting_the_cache() {
+        let e = entry("Hurt You", "Kobosil", "Kobosil", Some(300.0));
+        let mut cache = BpCache::new();
+        // The flap shape: the cached answer is the empty one.
+        cache.map.insert(gate::cache_key(&e), (None, Vec::new()));
+        let mut calls = 0;
+        let mut logs: Vec<String> = Vec::new();
+        let mut sink = |s: &str| logs.push(s.to_string());
+        let mut log: Option<&mut dyn FnMut(&str)> = Some(&mut sink);
+        let (used, rows) = search_with_one_retry(
+            &e,
+            &mut cache,
+            Duration::ZERO,
+            |c, _l| {
+                calls += 1;
+                let key = gate::cache_key(&e);
+                if calls == 1 {
+                    assert!(
+                        c.map.contains_key(&key),
+                        "first attempt must see the cached empty"
+                    );
+                    (None, Vec::new())
+                } else {
+                    assert!(
+                        !c.map.contains_key(&key),
+                        "the retry must evict the cached empty first"
+                    );
+                    (
+                        Some("pro".to_string()),
+                        vec![Row {
+                            id: Some("ti_1".into()),
+                            title: "Hurt You".into(),
+                            ..Default::default()
+                        }],
+                    )
+                }
+            },
+            &mut log,
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(used.as_deref(), Some("pro"));
+        assert_eq!(rows.len(), 1);
+        assert!(
+            logs.iter().any(|l| l.contains("one retry after 0 ms")),
+            "logs: {logs:?}"
+        );
+    }
+
+    #[test]
+    fn empty_search_retry_skipped_when_query_is_empty() {
+        let e = ScEntry::default();
+        let mut cache = BpCache::new();
+        let mut calls = 0;
+        let mut logs: Vec<String> = Vec::new();
+        let mut sink = |s: &str| logs.push(s.to_string());
+        let mut log: Option<&mut dyn FnMut(&str)> = Some(&mut sink);
+        let (used, rows) = search_with_one_retry(
+            &e,
+            &mut cache,
+            Duration::ZERO,
+            |_, _| {
+                calls += 1;
+                (None, Vec::new())
+            },
+            &mut log,
+        );
+        assert_eq!(calls, 1, "no query, no retry");
+        assert_eq!(used, None);
+        assert!(rows.is_empty());
+        assert!(logs.is_empty());
+    }
+
+    #[test]
+    fn nonempty_search_never_retries() {
+        let e = entry("Hurt You", "Kobosil", "Kobosil", Some(300.0));
+        let mut cache = BpCache::new();
+        let mut calls = 0;
+        let mut log: Option<&mut dyn FnMut(&str)> = None;
+        let (used, rows) = search_with_one_retry(
+            &e,
+            &mut cache,
+            Duration::ZERO,
+            |_, _| {
+                calls += 1;
+                (
+                    Some("pro".to_string()),
+                    vec![Row {
+                        id: Some("ti_1".into()),
+                        ..Default::default()
+                    }],
+                )
+            },
+            &mut log,
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(used.as_deref(), Some("pro"));
+        assert_eq!(rows.len(), 1);
     }
 
     // -- detail_from_body (engine parity) -------------------------------------

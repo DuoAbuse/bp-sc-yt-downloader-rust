@@ -391,8 +391,16 @@ fn set_of_strs(s: &str) -> BTreeSet<String> {
 /// Artist field first (the release credit is authoritative); the title+mix
 /// hay second — an act named only inside "(X Remix)" proves less, hence the
 /// "title" states. "token": some single act token sits in the artist field
-/// (credit "HYPNØTIK X GO$PEL" vs artist "Hypnotik").
-fn credit_state(atoks: &[String], aliases: &[BTreeSet<String>], row: &Row) -> String {
+/// (credit "HYPNØTIK X GO$PEL" vs artist "Hypnotik"), or — the title vouch,
+/// the Hurt You rescue — the row's artist tokens all sit in the SC entry's
+/// own title while the resolved credit names nobody (uploader-credit rows:
+/// author "Kobosil", title "Vlace & KSN | Hurt You").
+fn credit_state(
+    atoks: &[String],
+    aliases: &[BTreeSet<String>],
+    row: &Row,
+    vouch: &BTreeSet<String>,
+) -> String {
     if atoks.is_empty() {
         return "unknown".to_string();
     }
@@ -424,7 +432,20 @@ fn credit_state(atoks: &[String], aliases: &[BTreeSet<String>], row: &Row) -> St
     match state {
         "full" => "title".to_string(),
         "partial" => "title_partial".to_string(),
-        _ => String::new(),
+        _ => {
+            // Title vouch: the SC entry's own title names EVERY token of
+            // the row's artist field even though the resolved credit names
+            // nobody — the uploader-credit shape. Without this the artist
+            // gate empties the pool before tier_of sees the exact row (the
+            // 2027-01-02 Hurt You misroute). Every token, not any: one
+            // vouched act plus a stranger is not the vouched act.
+            let row_toks = set_of_strs(&norm_title(&row.artist));
+            if !row_toks.is_empty() && row_toks.iter().all(|t| vouch.contains(t)) {
+                "token".to_string()
+            } else {
+                String::new()
+            }
+        }
     }
 }
 
@@ -601,6 +622,7 @@ fn eval_candidate(
     sc_core: &str,
     atoks: &[String],
     aliases: &[BTreeSet<String>],
+    vouch: &BTreeSet<String>,
     sc_groups: &[BTreeSet<String>],
     want_years: &BTreeSet<String>,
     entry_isrc: &str,
@@ -618,7 +640,7 @@ fn eval_candidate(
     } else {
         cand_title.clone()
     };
-    let credit = credit_state(atoks, aliases, &row);
+    let credit = credit_state(atoks, aliases, &row, vouch);
     // BP rows often carry "Artist - Title" in the title field; identity
     // compares TITLE CORES on both sides.
     let (c2, t2) = split_credit(&cand_full);
@@ -896,6 +918,10 @@ pub fn gate(entry: &ScEntry, candidates: &[Row], sc_dur: Option<f64>) -> GateRes
         if r.is_empty() { sc_title.clone() } else { r.to_string() }
     };
 
+    // Title vouch hay: the entry's own title can name the act even when the
+    // resolved credit does not (uploader-credit rows — credit_state).
+    let vouch = set_of_strs(&norm_title(&sc_title));
+
     // Rank with the app's own scorer for ORDERING only. Rows get
     // channel=artist so the credit signals fire.
     let order_rows: Vec<ScytCandidate> = rows
@@ -925,6 +951,7 @@ pub fn gate(entry: &ScEntry, candidates: &[Row], sc_dur: Option<f64>) -> GateRes
                 &sc_core,
                 &atoks,
                 &aliases,
+                &vouch,
                 &sc_groups,
                 &want_years,
                 &entry.isrc,
@@ -1420,11 +1447,14 @@ mod tests {
     /// carrying the UPLOADER ("Kobosil"), vs the engine's exact row (Vlace, KSN
     /// / Original Mix / 300 s — duration 0.046 s apart). Identity and duration
     /// both pass, but the credit names the uploader, which sits in no
-    /// candidate's artist/title/mix, so the artist gate empties the pool
-    /// before tier_of ever sees the row — NONE, "artist credit absent from
-    /// every candidate".
+    /// candidate's artist/title/mix — the artist gate used to empty the pool
+    /// before tier_of ever saw the row (NONE, "artist credit absent from
+    /// every candidate": the 2027-01-02 misroute). The title vouch flips it:
+    /// "Vlace & KSN" in the entry title names every token of the row's artist
+    /// field, so the row keeps a "token" credit and the gate says EXACT. Row
+    /// 2 (AN21, Aname, Lya Adams) carries no vouch and stays out either way.
     #[test]
-    fn hurt_you_uploader_credit_empties_pool() {
+    fn hurt_you_uploader_credit_title_vouch_is_exact() {
         let e = ScEntry {
             title: "Vlace & KSN | Hurt You".into(),
             artist: "Kobosil".into(),
@@ -1446,11 +1476,41 @@ mod tests {
             ],
             Some(300.046),
         );
-        assert_eq!(r.tier, MatchTier::None, "reason: {}", r.reason);
-        assert!(
-            r.reason.contains("artist credit absent"),
+        assert_eq!(r.tier, MatchTier::Exact, "reason: {}", r.reason);
+        assert_eq!(
+            r.chosen.as_ref().map(|c| c.id.as_deref()),
+            Some(Some("ti_1")),
             "reason: {}",
             r.reason
         );
+        assert_eq!(r.gates.credit, "token");
+    }
+
+    /// The vouch needs EVERY artist token: one vouched act plus a stranger
+    /// ("Vlace, KSN, Somebody Else") is not vouched by "Vlace & KSN | Hurt
+    /// You", or any single-token overlap would smuggle unrelated rows past
+    /// the credit gate.
+    #[test]
+    fn title_vouch_needs_every_artist_token() {
+        let e = ScEntry {
+            title: "Vlace & KSN | Hurt You".into(),
+            artist: "Kobosil".into(),
+            author: "Kobosil".into(),
+            duration: Some(300.046),
+            ..Default::default()
+        };
+        let r = gate(
+            &e,
+            &[row(
+                "ti_1",
+                "Hurt You",
+                "Original Mix",
+                "Vlace, KSN, Somebody Else",
+                Some(300.0),
+            )],
+            Some(300.046),
+        );
+        assert_eq!(r.tier, MatchTier::None, "reason: {}", r.reason);
+        assert_eq!(r.gates.pool, 0);
     }
 }
