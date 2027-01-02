@@ -1178,15 +1178,22 @@ impl eframe::App for App {
                     ghost.push_str("  ");
                     ghost.push_str(&self.signin_status);
                 }
-                // pyw parity: the ghost is fit-capped at 210 px (pyw's
-                // _fit_px). paint_t's Extend galley paints through its
-                // max_w instead of truncating, so cut the string here -
-                // word-safe, at the last space whose prefix + ellipsis
-                // still fits. Without the cap the PRO-lane ghost (~277 px)
-                // drags the whole right cluster - seg included - into the
-                // brand on a 1280-logical window.
+                // The ghost is the one lane-dependent width in the right
+                // cluster: the my-streaming status is short (~128 px), the
+                // pro status runs to the 210 px cap. Since the cluster is
+                // laid out right-anchored, every px of ghost difference
+                // dragged the whole cluster - seg, quota, sign-in - sideways
+                // on a lane switch. So the ghost gets a FIXED slot: always
+                // reserve GHOST_SLOT px, truncate the string into it
+                // (pyw's _fit_px; paint_t's Extend galley paints through
+                // its max_w instead of truncating, so cut word-safe here,
+                // at the last space whose prefix + ellipsis still fits),
+                // and paint right-aligned so the theme circle keeps its
+                // neighbour. The cluster - seg included - lands at the
+                // same x in every lane.
+                const GHOST_SLOT: f32 = 210.0;
                 if measure(ui, RichText::new(ghost.clone()).size(10.5).color(pal.text3).monospace())
-                    > 210.0
+                    > GHOST_SLOT
                 {
                     let bytes = ghost.as_bytes();
                     let mut best = None;
@@ -1199,7 +1206,7 @@ impl eframe::App for App {
                                     .size(10.5)
                                     .color(pal.text3)
                                     .monospace(),
-                            ) <= 210.0
+                            ) <= GHOST_SLOT
                             {
                                 best = Some(cand);
                                 break;
@@ -1211,7 +1218,7 @@ impl eframe::App for App {
                 let gt = RichText::new(ghost).size(10.5).color(pal.text3).monospace();
                 let gw = measure(ui, gt.clone());
                 paint_t(ui, rx - gw, cy, gt, gw);
-                rx -= gw + 16.0;
+                rx -= GHOST_SLOT + 16.0;
                 // sign-in pill - toggles the popover
                 let signin = RichText::new(if self.signin_busy {
                     "Signing in..."
