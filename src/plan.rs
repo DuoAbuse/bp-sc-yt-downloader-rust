@@ -370,6 +370,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
         tier: tier_of(r.tier),
         dup: is_dup,
         gate: r.source.is_gate(),
+        gate_provider: r.entry.gate.clone(),
         sc_sub,
         bp_title,
         bp_sub1,
@@ -919,6 +920,7 @@ mod tests {
         r.reason = "gated droploud page \u{2192} gate-dl".into();
         let p = plan_row(0, &r, true, false);
         assert!(p.gate);
+        assert_eq!(p.gate_provider.as_deref(), Some("droploud"));
         assert_eq!(p.from, Platform::SoundCloud);
         assert_eq!(p.entry_plat, Platform::SoundCloud);
         assert_eq!(p.fmt, "ORIGINAL");

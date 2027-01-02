@@ -197,6 +197,11 @@ pub struct PlanRow {
     /// reads SoundCloud, the fate token says "gate", and the run delivers
     /// through the fork's CLI instead of yt-dlp.
     pub gate: bool,
+    /// The gate provider name ("droploud", "downloadgater", ...) when the
+    /// row is a gate address - stamped from the entry. The plan bar's pill
+    /// tooltip breaks the gated count down by provider; the compare strip's
+    /// delivery card names it under the SC-GATE label.
+    pub gate_provider: Option<String>,
     /// Compare-strip data (the detail strip under the table). The SC card's
     /// title is `before`; these are its sub-line and the BP card's lines.
     /// Empty `bp_title` = no BP candidate: the strip degrades to the as-is

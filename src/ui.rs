@@ -55,6 +55,8 @@ struct Pal {
     sc_dim: Color32,
     yt: Color32,
     yt_dim: Color32,
+    gate: Color32,
+    gate_dim: Color32,
     green: Color32,
     blue: Color32,
     red: Color32,
@@ -81,6 +83,8 @@ fn pal_light() -> Pal {
         sc_dim: Color32::from_rgba_unmultiplied(0xc2, 0x4d, 0x11, 24),
         yt: Color32::from_rgb(0xc8, 0x38, 0x3e),
         yt_dim: Color32::from_rgba_unmultiplied(0xc8, 0x38, 0x3e, 24),
+        gate: Color32::from_rgb(0x6d, 0x4f, 0xc4),
+        gate_dim: Color32::from_rgba_unmultiplied(0x6d, 0x4f, 0xc4, 24),
         green: Color32::from_rgb(0x22, 0x86, 0x4c),
         blue: Color32::from_rgb(0x3b, 0x63, 0xe0),
         red: Color32::from_rgb(0xc8, 0x38, 0x3e),
@@ -108,6 +112,8 @@ fn pal_dark() -> Pal {
         sc_dim: Color32::from_rgba_unmultiplied(0xf2, 0x65, 0x22, 26),
         yt: Color32::from_rgb(0xe8, 0x48, 0x4f),
         yt_dim: Color32::from_rgba_unmultiplied(0xe8, 0x48, 0x4f, 26),
+        gate: Color32::from_rgb(0xa7, 0x8b, 0xfa),
+        gate_dim: Color32::from_rgba_unmultiplied(0xa7, 0x8b, 0xfa, 26),
         green: Color32::from_rgb(0x53, 0xc0, 0x8a),
         blue: Color32::from_rgb(0x8f, 0xb2, 0xff),
         red: Color32::from_rgb(0xe5, 0x76, 0x6b),
@@ -1448,9 +1454,49 @@ impl CentralPanelish {
                 x += pill_text(ui, x, cy, RichText::new(format!("\u{25cf} {sc} soundcloud")).size(11.0).color(pal.sc).monospace(), pal.sc_dim, Some(pal.sc), 8.0) + 8.0;
                 x += pill_text(ui, x, cy, RichText::new(format!("\u{25cf} {yt} youtube")).size(11.0).color(pal.yt).monospace(), pal.yt_dim, Some(pal.yt), 8.0) + 8.0;
                 if gate > 0 {
-                    // gated SC rows: the SC lane's colour - the delivery IS
-                    // a SoundCloud original, walked by the gate-dl CLI.
-                    x += pill_text(ui, x, cy, RichText::new(format!("\u{25cf} {gate} gated")).size(11.0).color(pal.sc).monospace(), pal.sc_dim, Some(pal.sc), 8.0) + 8.0;
+                    // gated SC rows: the gate lane's own colour - the
+                    // delivery IS a SoundCloud original, but sc-gate-dl
+                    // walks the gate for it, not yt-dlp. Hover breaks the
+                    // count down by provider.
+                    let txt = RichText::new(format!("\u{25cf} {gate} gated")).size(11.0).color(pal.gate).monospace();
+                    let w = measure(ui, txt.clone()) + 16.0;
+                    let rect = egui::Rect::from_min_size(egui::pos2(x, cy - 11.0), Vec2::new(w, 22.0));
+                    let resp = ui.interact(rect, ui.make_persistent_id("gate_pill"), egui::Sense::hover());
+                    pill(ui, rect, pal.gate_dim, Some(pal.gate), 11.0);
+                    paint_t(ui, rect.min.x + 8.0, cy, txt, w - 16.0);
+                    let mut provs: Vec<(&str, usize)> = Vec::new();
+                    for r in &rows {
+                        if let (true, Some(p)) = (r.gate, r.gate_provider.as_deref()) {
+                            match provs.iter_mut().find(|(n, _)| *n == p) {
+                                Some((_, c)) => *c += 1,
+                                None => provs.push((p, 1)),
+                            }
+                        }
+                    }
+                    provs.sort_by(|a, b| b.1.cmp(&a.1));
+                    let rows_s = if gate == 1 { "" } else { "s" };
+                    let tip = if provs.is_empty() {
+                        format!(
+                            "{gate} gated SoundCloud row{rows_s} - sc-gate-dl walks the gate page at download time"
+                        )
+                    } else {
+                        let list: Vec<String> = provs
+                            .iter()
+                            .map(|(n, c)| {
+                                if *c > 1 {
+                                    format!("{n} \u{00d7}{c}")
+                                } else {
+                                    n.to_string()
+                                }
+                            })
+                            .collect();
+                        format!(
+                            "{gate} gated SoundCloud row{rows_s} - sc-gate-dl walks the gate page at download time. Providers: {}.",
+                            list.join(", ")
+                        )
+                    };
+                    resp.on_hover_text(tip);
+                    x += w + 8.0;
                 }
                 if dup > 0 {
                     pill_text(ui, x, cy, RichText::new(format!("{dup} dup")).size(11.0).color(pal.text2).monospace(), pal.band, Some(pal.line), 8.0);
@@ -1623,7 +1669,7 @@ impl CentralPanelish {
                     if r.min.y >= body.max.y {
                         break;
                     }
-                    let resp = ui.interact(r, ui.make_persistent_id(("row", i)), egui::Sense::click());
+                    let mut resp = ui.interact(r, ui.make_persistent_id(("row", i)), egui::Sense::click());
                     if i == app.sel {
                         ui.painter().rect_filled(r, Rounding::ZERO, pal.sel);
                         ui.painter().rect_filled(
@@ -1649,6 +1695,12 @@ impl CentralPanelish {
                         );
                     }
                     paint_row(ui, pal, row, r, cols);
+                    if row.gate {
+                        let prov = row.gate_provider.as_deref().unwrap_or("gate");
+                        resp = resp.on_hover_text(format!(
+                            "gated {prov} page - sc-gate-dl walks the gate and delivers the SoundCloud original"
+                        ));
+                    }
                     if resp.clicked() && !sb_hot {
                         app.sel = i;
                     }
@@ -1717,13 +1769,20 @@ fn paint_row(ui: &Ui, pal: &Pal, row: &PlanRow, r: egui::Rect, cols: [f32; 9]) {
         RichText::new(format!("{}", row.idx)).size(11.0).color(pal.text3).monospace(),
         30.0,
     );
-    // platform badge
-    let (pc, pcd) = match row.from {
-        Platform::Beatport => (pal.bp, pal.bp_dim),
-        Platform::SoundCloud => (pal.sc, pal.sc_dim),
-        Platform::YouTube => (pal.yt, pal.yt_dim),
+    // platform badge - a gate row wears the gate lane's colour and its own
+    // SC-GATE code: the delivery is a SoundCloud original, but sc-gate-dl
+    // walks the gate for it instead of yt-dlp.
+    let (code_txt, pc, pcd) = if row.gate {
+        ("SC-GATE", pal.gate, pal.gate_dim)
+    } else {
+        let (pc, pcd) = match row.from {
+            Platform::Beatport => (pal.bp, pal.bp_dim),
+            Platform::SoundCloud => (pal.sc, pal.sc_dim),
+            Platform::YouTube => (pal.yt, pal.yt_dim),
+        };
+        (row.from.code(), pc, pcd)
     };
-    let code = RichText::new(row.from.code()).size(10.5).strong().color(pc).monospace();
+    let code = RichText::new(code_txt).size(10.5).strong().color(pc).monospace();
     let cw = measure(ui, code.clone()) + 14.0;
     let br = egui::Rect::from_min_size(egui::pos2(cols[1], cy - 9.0), Vec2::new(cw, 18.0));
     pill(ui, br, pcd, None, 5.0);
@@ -2134,17 +2193,31 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         cy += text_h(ui, bp_s1, bp_tw).max(14.0) + 3.0;
         paint_t(ui, bx, cy, RichText::new(fit1(ui, &row.bp_sub2, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
     } else {
-        let (plat_label, plat_col) = match row.from {
-            Platform::SoundCloud => ("SOUNDCLOUD", pal.sc),
-            Platform::YouTube => ("YOUTUBE", pal.yt),
-            Platform::Beatport => ("BEATPORT", pal.bp),
+        // a gate row's delivery is the gate walk itself: the card reads
+        // SC-GATE and names the provider under the title.
+        let (plat_label, plat_col) = if row.gate {
+            ("SC-GATE", pal.gate)
+        } else {
+            match row.from {
+                Platform::SoundCloud => ("SOUNDCLOUD", pal.sc),
+                Platform::YouTube => ("YOUTUBE", pal.yt),
+                Platform::Beatport => ("BEATPORT", pal.bp),
+            }
         };
         paint_t(ui, bx, cy, RichText::new(plat_label).size(9.5).color(plat_col).strong().monospace(), bp_w);
         cy += 20.0;
         let dl_t = RichText::new(fit1(ui, &row.after, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
         paint_t(ui, bx, cy, dl_t.clone(), bp_tw);
         cy += text_h(ui, dl_t, bp_tw).max(16.0) + 4.0;
-        paint_t(ui, bx, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
+        let sub = if row.gate {
+            format!(
+                "sc-gate-dl \u{00b7} {}",
+                row.gate_provider.as_deref().unwrap_or("gate")
+            )
+        } else {
+            row.sc_sub.clone()
+        };
+        paint_t(ui, bx, cy, RichText::new(fit1(ui, &sub, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
     }
 }
 
