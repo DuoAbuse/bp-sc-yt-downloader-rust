@@ -116,7 +116,7 @@ impl Default for Config {
             clean_promoout: false,
             clean_mangled: true,
             clean_fold: true,
-            rekordbox_sync: true,
+            rekordbox_sync: false,
             rekordbox_folder: "Soundcloud Playlists".into(),
             lane: "pro_demo".into(),
             theme: "dark".into(),

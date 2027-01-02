@@ -1126,24 +1126,6 @@ impl eframe::App for App {
                     egui::Sense::hover(),
                 );
                 let cy = rect.center().y;
-                let mut x = rect.min.x + 14.0;
-                // brand mark
-                ui.painter().rect_filled(
-                    egui::Rect::from_center_size(egui::pos2(x + 11.0, cy), Vec2::splat(22.0)),
-                    Rounding::same(6.0),
-                    pal.accent,
-                );
-                let logo = RichText::new("\u{25bc}").size(12.0).color(Color32::WHITE).monospace();
-                let lw = measure(ui, logo.clone());
-                paint_t(ui, x + 11.0 - lw / 2.0, cy, logo, 40.0);
-                x += 32.0;
-                let brand = RichText::new("bpdl").size(16.0).strong().color(pal.text).monospace();
-                x += paint_t(ui, x, cy, brand.clone(), 200.0) + 8.0;
-                let sub = RichText::new("beatport \u{00b7} soundcloud \u{00b7} youtube")
-                    .size(11.0)
-                    .color(pal.text3)
-                    .monospace();
-                let sub_x = x;
 
                 // right cluster
                 let mut rx = rect.max.x - 14.0;
@@ -1260,12 +1242,6 @@ impl eframe::App for App {
                     egui::pos2(rx - seg_w / 2.0, cy),
                     Vec2::new(seg_w, seg_h),
                 );
-                // the subtitle yields when the right cluster (quota pill is
-                // the long one) leaves no room between brand and seg
-                let sub_w = measure(ui, sub.clone());
-                if seg_rect.min.x - 14.0 - sub_x >= sub_w {
-                    paint_t(ui, sub_x, cy + 1.0, sub, sub_w);
-                }
                 pill(ui, seg_rect, pal.band, Some(pal.line), 8.0);
                 let mut cx = seg_rect.min.x + 2.0;
                 for (i, (val, lab)) in LANES.iter().enumerate() {
