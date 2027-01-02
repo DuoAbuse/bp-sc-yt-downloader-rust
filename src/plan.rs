@@ -126,8 +126,8 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
     };
     // The entry's own platform, keyed on the pasted link's URL - routing
     // does not move it: a SC-playlist row that matched a BP variant stays
-    // a SoundCloud upload. The compare bar's left card shows the upload,
-    // so its label reads this (the from badge reads the delivery).
+    // a SoundCloud upload. The compare bar's left card reads this, unless
+    // the delivery is YT (DRM/Go+ flip), which labels YOUTUBE.
     let entry_plat = if r.entry.url.contains("youtu") {
         Platform::YouTube
     } else if r.entry.url.contains("beatport") {
