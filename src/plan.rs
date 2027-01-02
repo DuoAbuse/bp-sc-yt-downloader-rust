@@ -114,31 +114,20 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
     let weak = r.tier == Some(MatchTier::Weak) && r.source.is_bp();
     let cv: Row = r.chosen.clone().unwrap_or_default();
 
-    // The badges split 2.3.0 v8's single FROM column in two: FROM is the
-    // SOURCE - where the row came from - and DL is the DELIVERY - what the
-    // run downloads. The delivery keeps the 2.3.0 expression verbatim:
-    // BP* keeps BP, SC stays SC, a pasted YouTube URL reads YT.
-    let dl = if src.starts_with("BP") {
+    // The from badge shows the DELIVERY - what the run downloads (pyw's
+    // frm expression verbatim): BP* keeps BP, a pasted YouTube URL or a
+    // Go+/DRM SC row reads YT, everything else is SoundCloud.
+    let from = if src.starts_with("BP") {
         Platform::Beatport
     } else if r.sc_yt_expected {
         Platform::YouTube // a pasted YouTube URL (SC source, YT extractor)
     } else {
         Platform::SoundCloud
     };
-    // The source badge: BP* rows came from Beatport, a pasted YouTube URL
-    // came from YouTube, everything else is a SoundCloud upload - including
-    // a Go+/DRM SC row whose delivery flips to YouTube.
-    let src_plat = if src.starts_with("BP") {
-        Platform::Beatport
-    } else if r.sc_yt_expected && r.entry.url.contains("youtu") {
-        Platform::YouTube
-    } else {
-        Platform::SoundCloud
-    };
     // The entry's own platform, keyed on the pasted link's URL - routing
     // does not move it: a SC-playlist row that matched a BP variant stays
     // a SoundCloud upload. The compare bar's left card shows the upload,
-    // so its label reads this (the from badge reads the routed source).
+    // so its label reads this (the from badge reads the delivery).
     let entry_plat = if r.entry.url.contains("youtu") {
         Platform::YouTube
     } else if r.entry.url.contains("beatport") {
@@ -153,7 +142,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
     // back to the upload's. (pyw keys this on the delivery, so a rejected
     // BP row's pair is the SC upload's, not the rejected variant's.)
     let mut pair_raw = r.entry.title.clone();
-    if dl == Platform::Beatport && !cv.title.is_empty() {
+    if from == Platform::Beatport && !cv.title.is_empty() {
         pair_raw = if cv.mix_name.is_empty() {
             cv.title.clone()
         } else {
@@ -286,7 +275,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
     // upload (sub1 = credit/label/year, sub2 = bpm/key/genre/duration/fmt);
     // SC/YT/rejected rows leave bp_title empty and the strip degrades to the
     // as-is card. sc_sub is the entry's credit line + duration.
-    let (bp_title, bp_sub1, bp_sub2) = if dl == Platform::Beatport && !cv.title.is_empty() {
+    let (bp_title, bp_sub1, bp_sub2) = if from == Platform::Beatport && !cv.title.is_empty() {
         let mut s1: Vec<String> = Vec::new();
         if !cv.artist.is_empty() {
             s1.push(cv.artist.clone());
@@ -335,8 +324,7 @@ pub fn plan_row(i: usize, r: &Routed, conf: bool, is_dup: bool) -> PlanRow {
 
     PlanRow {
         idx: r.idx.parse::<usize>().unwrap_or(i + 1),
-        from: src_plat,
-        dl,
+        from,
         entry_plat,
         // the before cell keeps the RAW entry title (pyw 8146-8317: "the
         // before cell keeps the raw title and carries the mark"); pair_raw
@@ -593,9 +581,9 @@ impl Plan {
     /// Plan-bar chip counts: (bp, sc, yt, weak, dup) - the bp/sc/yt counts
     /// are the DELIVERY breakdown (what the run downloads per platform).
     pub fn counts(&self) -> (usize, usize, usize, usize, usize) {
-        let bp = self.rows.iter().filter(|r| r.dl == Platform::Beatport).count();
-        let sc = self.rows.iter().filter(|r| r.dl == Platform::SoundCloud).count();
-        let yt = self.rows.iter().filter(|r| r.dl == Platform::YouTube).count();
+        let bp = self.rows.iter().filter(|r| r.from == Platform::Beatport).count();
+        let sc = self.rows.iter().filter(|r| r.from == Platform::SoundCloud).count();
+        let yt = self.rows.iter().filter(|r| r.from == Platform::YouTube).count();
         let weak = self.rows.iter().filter(|r| r.tier.is_weak()).count();
         let dup = self.rows.iter().filter(|r| r.dup).count();
         (bp, sc, yt, weak, dup)
@@ -718,7 +706,6 @@ mod tests {
         let p = plan_row(0, &r, true, false);
         assert_eq!(p.idx, 1);
         assert_eq!(p.from, Platform::Beatport);
-        assert_eq!(p.dl, Platform::Beatport);
         assert_eq!(p.before, "Sant - Bassface (Original Mix)");
         assert_eq!(p.after, "Bassface \u{2014} Original Mix");
         assert_eq!(p.fmt, "FLAC");
@@ -737,27 +724,26 @@ mod tests {
         r.source = Source::BpFlac;
         let p = plan_row(0, &r, false, false); // rejected → conf false
         assert_eq!(p.from, Platform::SoundCloud); // SC fallback badge
-        assert_eq!(p.dl, Platform::SoundCloud);
         assert_eq!(p.quota, "F \u{2192} SC");
         assert_eq!(p.fate, "weak \u{2192} SC");
         assert_eq!(p.bp_dur.as_deref(), Some("\u{2014}"));
     }
 
     #[test]
-    fn plan_row_source_vs_delivery_badges() {
-        // A Go+/DRM SC row: the source stays SoundCloud while the delivery
-        // flips to YouTube (the rejected row's quota reads F -> YT).
+    fn plan_row_from_badge_and_entry_plat() {
+        // A Go+/DRM SC row: the from badge reads the DELIVERY - YouTube -
+        // even though the entry is a SoundCloud upload (the rejected row's
+        // quota reads F -> YT).
         let mut r = routed_basic();
         r.source = Source::Sc;
         r.tier = None;
         r.chosen = None;
         r.sc_yt_expected = true;
         let p = plan_row(0, &r, false, false);
-        assert_eq!(p.from, Platform::SoundCloud);
-        assert_eq!(p.dl, Platform::YouTube);
+        assert_eq!(p.from, Platform::YouTube); // delivery: YT despite the SC entry
         assert_eq!(p.quota, "F \u{2192} YT");
 
-        // A pasted YouTube URL: source AND delivery are YouTube.
+        // A pasted YouTube URL: from AND entry are YouTube.
         let mut r2 = routed_basic();
         r2.source = Source::Sc;
         r2.tier = None;
@@ -766,15 +752,13 @@ mod tests {
         r2.entry.url = "https://youtu.be/abc123".into();
         let p2 = plan_row(0, &r2, true, false);
         assert_eq!(p2.from, Platform::YouTube);
-        assert_eq!(p2.dl, Platform::YouTube);
         assert_eq!(p2.entry_plat, Platform::YouTube);
 
         // The compare bar's left card labels the upload, not the delivery:
         // a SC-playlist row that matched a BP variant is still a SoundCloud
-        // entry even though both badges read BP.
+        // entry even though the from badge (the delivery) reads BP.
         let p0 = plan_row(0, &routed_basic(), true, false);
         assert_eq!(p0.from, Platform::Beatport);
-        assert_eq!(p0.dl, Platform::Beatport);
         assert_eq!(p0.entry_plat, Platform::SoundCloud);
 
         // A pasted Beatport link: the entry is Beatport too.
@@ -821,7 +805,7 @@ mod tests {
         r.format = "best".into();
         let p = plan_row(0, &r, true, false);
         assert_eq!(p.from, Platform::SoundCloud);
-        assert_eq!(p.dl, Platform::SoundCloud);
+        assert_eq!(p.from, Platform::SoundCloud);
         assert_eq!(p.fmt, "MP3");
         // the ask token locates the parenthetical; cut_from marks it
         if let Some(cut) = p.cut_from {

@@ -162,12 +162,10 @@ pub struct Track {
 #[derive(Clone, Debug, Default)]
 pub struct PlanRow {
     pub idx: usize,
-    /// Source badge: where the row came from - BP*, a SoundCloud upload,
-    /// or a pasted YouTube URL.
+    /// The from badge: what the run will DOWNLOAD - the delivery. BP*
+    /// keeps BP, a pasted YouTube URL or a Go+/DRM SC row reads YT,
+    /// everything else is SoundCloud.
     pub from: Platform,
-    /// Delivery badge: what the run will download (often Beatport; a
-    /// Go+/DRM SC row or a pasted YT URL delivers YouTube).
-    pub dl: Platform,
     /// The platform of the pasted link the row came from, keyed on the
     /// entry URL - a SC-playlist row that matched a BP variant is still a
     /// SoundCloud upload. The compare bar's left card labels its content
