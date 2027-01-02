@@ -321,7 +321,7 @@ fn run_sc_job(
 ) -> (bool, Vec<FailedItem>, Vec<AskItem>) {
     let folder = PathBuf::from(&job.folder);
     let _ = fs::create_dir_all(&folder);
-    let opts = yt_opts(cfg, ffmpeg, &folder, job.arch.as_deref());
+    let opts = yt_opts(cfg, ffmpeg, &folder, job.arch.as_deref(), "sc");
     let redo = cfg.beatport_redo_flac;
     let send = |s: &str| {
         let _ = tx.send(RunMsg::Log(s.to_string()));
@@ -348,7 +348,11 @@ fn run_sc_job(
     let (yfx, yfx_rx) = mpsc::channel::<FailedItem>();
     let wexe = ytdlp.to_path_buf();
     let wcfg = cfg.clone();
-    let wopts = opts.clone();
+    // The retry worker downloads from YouTube: under "auto" the format
+    // flips to m4a (the SC job's own opts keep the SoundCloud original),
+    // so the worker gets yt-flavoured opts; every other format builds
+    // identical args either way.
+    let wopts = yt_opts(&wcfg, ffmpeg, &folder, job.arch.as_deref(), "yt");
     let wbefore = before.clone();
     let wtx = tx.clone();
     let wcancel = ctl.cancel.clone();

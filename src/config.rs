@@ -18,12 +18,24 @@ pub struct BpQuota {
     pub day: String,
 }
 
+/// A playlist the user pasted into the rail. `title` and `count` stay
+/// empty/zero until the first plan fills them in (the matcher knows the
+/// set title from the flat extraction); the url is the dedup key.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SavedPlaylist {
+    pub url: String,
+    pub title: String,
+    pub count: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
     // Destination
     pub save_to: String,
     pub subfolder_per_playlist: bool,
+    /// Pasted playlists, newest first (pyw's playlist rail, persisted).
+    pub playlists: Vec<SavedPlaylist>,
     // Output
     pub format: String,       // flac | mp3 | m4a | opus | keep | mp4
     pub quality: String,      // best | 320 | 256 | 192 | 128
@@ -72,6 +84,7 @@ impl Default for Config {
         Self {
             save_to: r"C:\Music".into(),
             subfolder_per_playlist: true,
+            playlists: Vec::new(),
             format: "flac".into(),
             quality: "best".into(),
             mp3_bitrate: "320".into(),

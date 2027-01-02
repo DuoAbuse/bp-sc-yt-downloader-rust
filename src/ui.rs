@@ -12,7 +12,7 @@ use egui::{
 
 use crate::bp_auth;
 use crate::bp_client::{self, ProQuota};
-use crate::config::Config;
+use crate::config::{Config, SavedPlaylist};
 use crate::download::{self, FailedItem, RunCtl, RunMsg, RunResult, RunSource};
 use crate::links;
 use crate::matcher::{self, Batch};
@@ -309,6 +309,12 @@ pub struct App {
     startup_log: Arc<Mutex<Vec<(String, String)>>>,
     /// The routed rows behind the current plan (empty for the mock).
     routed: Vec<Routed>,
+    /// Pasted playlists mirrored from cfg (the rail list, newest first).
+    playlists: Vec<SavedPlaylist>,
+    /// The single playlist url whose arriving plan backfills title+count.
+    pending_pl: Option<String>,
+    /// Vertical scroll offset (px) of the plan table body.
+    tab_scroll: f32,
     // ---- run state (pyw's Downloader.run + progress strip + asks)
     /// A download run is in flight; run_rx carries its messages.
     run_busy: bool,
@@ -351,7 +357,7 @@ struct SigninResult {
     close: bool,
 }
 
-const FORMATS: [&str; 6] = ["flac", "mp3", "m4a", "opus", "keep", "mp4"];
+const FORMATS: [&str; 7] = ["auto", "flac", "mp3", "m4a", "opus", "keep", "mp4"];
 const QUALITIES: [&str; 5] = ["best", "320", "256", "192", "128"];
 const COOKIES: [&str; 5] = ["zen", "firefox", "chrome", "edge", "file"];
 const OVERFLOWS: [&str; 3] = ["sc", "aac", "wait"];
@@ -364,8 +370,57 @@ const CLEAN_LABELS: [&str; 9] = [
     "freedl", "premiere", "credit", "censor", "mangled", "buymark", "official", "promoout", "fold",
 ];
 
+// Hover tips (pyw's _bind_tip hover cards, one per rail option).
+const TIP_SUBFOLDER: &str = "Subfolder per playlist\nOn (default): every playlist gets its own subfolder under the save-to folder, with its own archive.txt. Off: all playlists share the main folder and one archive.\n\nExample — Save to C:\\Music, two playlists: On: C:\\Music\\Hard Techno Pack\\ + C:\\Music\\Throwback Pack\\ each with their own archive.txt. Off: everything lands in C:\\Music directly; one archive.txt covers every playlist.";
+const TIP_FORMATS: &str = "Output format\nauto: per-source best — SoundCloud keeps its original audio (mp3 V0 / opus), YouTube takes m4a (the codec rekordbox and CDJs play), Beatport stays native FLAC.\nFLAC: lossless where available. MP3: best quality, re-encoded — the bitrate box applies. M4A: original codec, no re-encode. Opus: best for streaming. Original: the source's own audio, no conversion. Video MP4: keeps the picture.";
+const TIP_QUALITY: &str = "MP3 bitrate\nOnly applies when the format is mp3. best = yt-dlp -q 0 (VBR V0, ~245 kbps); 320/256/192/128 = CBR at that bitrate.";
+const TIP_EMBED_TAGS: &str = "Embed tags\nWrites the track's info — title, artist, album and any other tags the source provides — into the file itself, so it carries its own metadata in players and DJ software.";
+const TIP_EMBED_COVER: &str = "Embed cover art\nDownloads the track's artwork and embeds it into the file as cover art, so it shows in players, in rekordbox and on screen. Off: files stay without artwork.";
+const TIP_RETRY_DRM: &str = "Retry DRM-blocked on YouTube\nWhen a SoundCloud track is DRM-protected or preview-only, instead of failing it the downloader searches YouTube for the same track and downloads that version. YouTube junk like \"(Official Video)\" is stripped from the name.\n\nExample — \"FUCK THE SPEAKERZ UP (Vieze Asbak Remix)\": SoundCloud answers 403 DRM → the YouTube search finds the 158 s upload → downloaded instead of failing.";
+const TIP_SKIP: &str = "Skip already-downloaded\nEach playlist folder keeps an archive.txt of everything downloaded into it. On: re-running a playlist skips the tracks already in its archive, so only new ones are fetched. Off: every run downloads the whole playlist again.\n\nExample — re-run the same playlist a week later, 5 new tracks added: On → 5 downloads; the 139 archived tracks are skipped.";
+const TIP_PAUSE: &str = "Random pause between downloads\nInserts a random pause (the range below, default 1.0–1.5 s) between consecutive tracks instead of firing them back-to-back — a big playlist then loads at a human pace and is less likely to trigger rate limits. Off: no pause.";
+const TIP_PAUSE_RANGE: &str = "Pause range\nRandom lower/upper bound in seconds for the per-track pause.";
+const TIP_RL: &str = "Retry rate-limited\nWhen the server answers with a rate-limit error (\"too many requests\"), the track is retried automatically up to 4 times instead of failing. Off: one attempt only, and a rate-limited track is logged as failed.";
+const TIP_WEAK_EDIT: &str = "Weak match → edit to SC\nA WEAK Beatport match whose best row names a DIFFERENT edit than the SoundCloud title (SC '[Jathew Edit]' vs BP 'Alex Dreamz Remix') is a different recording, not a close variant. On (default): the row takes the SoundCloud path — no quota spent, the right edit downloads. Off: it waits as a WEAK preview-confirm like any other weak.";
+const TIP_AUTO_WEAK: &str = "Auto-confirm weak\nOff (default): a WEAK Beatport match is proposed in the plan table and arrives accepted — right-click a row to opt it out (falls back to SoundCloud), right-click again to opt it back in. On: WEAK matches are consumed immediately, no preview confirm.";
+const TIP_AAC: &str = "Beatport AAC 256\n10 FLACs per 24 h, then the remainder continues as Beatport AAC 256 — served by your beatport-downloader.com PRO demo account, with its own 50/day allowance. It resolves before SoundCloud: a matched track takes AAC while its allowance lasts. Once the AAC allowance is also full, the track takes SoundCloud (when checked) or is skipped.";
+const TIP_BP_ONLY: &str = "Beatport only\nBeatport searches every track and misses skip instead of taking the SoundCloud path. With SoundCloud also enabled, misses fall back to SC.";
+const TIP_REDO: &str = "Redo FLAC when quota frees\nChecked, every Beatport row is checked against the folder and upgraded when the row's file is better: FLAC or AAC 256 over mp3, FLAC over m4a — the old file moves to _replaced\\. A file already at the row's quality or better is left alone, and a track with no file downloads fresh. Unchecked: the new download lands next to the existing files, and a row skips only when its own format is already on disk. Only the FLAC upgrades touch the daily quota.";
+const TIP_OVF: &str = "Quota overflow\nWhat happens when the daily FLAC quota runs out: sc = take the SoundCloud path, aac = continue as Beatport AAC 256 (PRO demo account), wait = hold the track until the quota resets.";
+const TIP_COOKIES: &str = "yt-dlp cookie source\nBrowser cookies so yt-dlp can pass age-gates and logins: zen/firefox/chrome/edge read that browser's cookie store, file = an exported Netscape cookies.txt.";
+const TIP_COOKIE_FILE: &str = "Cookies file\nNetscape-format cookies.txt. An explicit file wins over the browser dropdown.";
+const TIP_RB: &str = "Rekordbox sync\nAfter each download, writes the track into the rekordbox database under the playlist folder picked below (when that folder exists).";
+const TIP_RB_FOLDER: &str = "Rekordbox playlist folder\nTop-level folder name inside the rekordbox DB where playlists are written.";
+const TIP_SAVE_TO: &str = "Destination\nPlaylists land inside this folder (subfolder per playlist when checked). Singles go to the folder root.";
+const TIP_DUR_TOL: &str = "Duration tolerance\nSeconds of allowed duration mismatch between the SC track and a Beatport candidate when matching.";
+const TIP_BP_THROTTLE: &str = "BP throttle\nSeconds to wait between Beatport search/resolve requests (quota-friendly).";
+
+// One tip per title-cleaning chip, in CLEAN_LABELS order.
+const CLEAN_TIPS: [&str; 9] = [
+    "Strip free-dl promo tags\nRemoves free-download promo markers from titles and renames the file to match: [FREE DL], {FREE DOWNLOAD}, # FREE DOWNLOAD, \"limited free download\", trailing REUPLOAD tags. Never touches a bare (Limited).",
+    "Strip leading PREMIERE tag\nRemoves a leading PREMIERE label tag — \"PREMIERE - \", \"Premiere: \", \"[PREMIERE] \", †PREMIERE†, \"PREMIERE III \". A title merely starting with the word Premiere is never touched.",
+    "Strip source credits\nRemoves a leading upload-source credit — \"fullclip - \" at the start of a title. Only the leading credit is stripped.",
+    "Repair censored words\nRestores confidently-censored words in title tags: B*tch → Bitch, f-k → Fuck, s*ck → Suck, F*tze → Fotze, D**gen → Drogen, $uicideboy$ → Suicideboys, FE!N → FEIN, L4ZARUS → LAZARUS. Slurs are never restored; ambiguous words open a chooser.",
+    "Fix mangled glyphs\nRepairs mangled text — Ҳ+combining-overlay pairs, lone ᒼ and fullwidth commas become plain text. Stylization (hearts, stars, CJK, Cyrillic) is never touched.",
+    "Strip buy/thanks spam\nRemoves buy-marketing and thanks spam — *Downloadbar*, ' IN BUY', '( = BUY)', '[BUY = ]', '{BUY TO DL}', '!!! THANKS FOR 500K PLAYS !!!'. A bare (Buy) is never touched.",
+    "Strip Official/Video junk\nRemoves official-media junk — (Official Video), | Official Visualizer, - Official Audio, [HQ], Music Video, Lyric Video, Remastered (bar, bracket and dash forms).",
+    "Strip OUT NOW promo\nRemoves release/link promo tails — (OUT NOW), [OUT ON SPOTIFY ETC!], '... OUT NOW EVERYWHERE', AVAILABLE / STREAM tails and discord.gg links.",
+    "Normalise Unicode names\nFolds Unicode to plain ASCII — diacritics (German äöüß/ẞ kept), fullwidth→ASCII, zero-width removed, smart quotes, Ø/Å/Ł→O/A/L, en/em-dash→'-'. Off by default to keep names exactly as downloaded.",
+];
+
 fn idx_of(list: &[&str], val: &str) -> usize {
     list.iter().position(|s| *s == val).unwrap_or(0)
+}
+
+/// Rail display name for a not-yet-resolved playlist: the URL's last
+/// path segment (".../sets/tes…-my-remixes" -> "tes…-my-remixes").
+fn url_name(url: &str) -> String {
+    let tail = url
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(url);
+    tail.split(['?', '#']).next().unwrap_or(tail).to_string()
 }
 
 impl App {
@@ -466,6 +521,9 @@ impl App {
             busy: false,
             rx: None,
             routed: Vec::new(),
+            playlists: cfg.playlists.clone(),
+            pending_pl: None,
+            tab_scroll: 0.0,
             run_busy: false,
             run_rx: None,
             run_ctl: None,
@@ -492,6 +550,7 @@ impl App {
     fn push_cfg(&mut self) {
         self.cfg.save_to = self.save_to.clone();
         self.cfg.subfolder_per_playlist = self.folder;
+        self.cfg.playlists = self.playlists.clone();
         self.cfg.format = FORMATS[self.format].into();
         self.cfg.quality = QUALITIES[self.quality].into();
         self.cfg.mp3_bitrate = if QUALITIES[self.quality] == "best" {
@@ -832,6 +891,23 @@ impl eframe::App for App {
                     self.plan = b.plan;
                     self.sel = 0;
                     self.accepted = false;
+                    self.tab_scroll = 0.0;
+                    // a single-playlist batch fills its rail entry's title
+                    // (the set folder name) and track count
+                    if let Some(u) = self.pending_pl.take() {
+                        let title = self
+                            .routed
+                            .iter()
+                            .find_map(|r| (!r.entry.sub.is_empty()).then(|| r.entry.sub.clone()));
+                        if let Some(pl) = self.playlists.iter_mut().find(|p| p.url == u) {
+                            if let Some(t) = title {
+                                pl.title = t;
+                            }
+                            pl.count = self.routed.len();
+                            self.cfg.playlists = self.playlists.clone();
+                            self.cfg.save();
+                        }
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     // keep the UI hot while the worker resolves
@@ -1459,14 +1535,34 @@ impl CentralPanelish {
                         );
                     }
                 }
-                // rows
+                // rows (wheel-scrollable body: absolute rows, self-clipped)
                 let n = rows.len();
+                let body = egui::Rect::from_min_max(
+                    egui::pos2(tb.min.x, tb.min.y + HDR_H),
+                    egui::pos2(tb.max.x, tb.max.y),
+                );
+                let max_off = (n as f32 * PITCH - body.height()).max(0.0);
+                let body_resp = ui.allocate_rect(body, egui::Sense::hover());
+                if body_resp.contains_pointer() {
+                    let d = ui.input(|i| i.raw_scroll_delta.y);
+                    if d != 0.0 {
+                        app.tab_scroll = (app.tab_scroll + d).clamp(0.0, max_off);
+                    }
+                }
+                let prev_clip = ui.clip_rect();
+                ui.set_clip_rect(body);
                 for (i, row) in rows.iter().enumerate() {
                     let r = egui::Rect::from_min_size(
-                        egui::pos2(tb.min.x, tb.min.y + HDR_H + i as f32 * PITCH),
+                        egui::pos2(
+                            tb.min.x,
+                            tb.min.y + HDR_H + i as f32 * PITCH - app.tab_scroll,
+                        ),
                         Vec2::new(tb.width(), PITCH),
                     );
-                    if r.max.y > tb.max.y {
+                    if r.max.y <= body.min.y {
+                        continue;
+                    }
+                    if r.min.y >= body.max.y {
                         break;
                     }
                     let resp = ui.interact(r, ui.make_persistent_id(("row", i)), egui::Sense::click());
@@ -1499,6 +1595,7 @@ impl CentralPanelish {
                         app.sel = i;
                     }
                 }
+                ui.set_clip_rect(prev_clip);
 
                 // ---- compare strip (the run's progress strip replaces
                 // it while a download is in flight)
@@ -1960,18 +2057,19 @@ impl App {
         ui.separator();
     }
 
-    fn field(ui: &mut Ui, pal: &Pal, label: &str, val: &mut String, hint: &str) {
+    fn field(ui: &mut Ui, pal: &Pal, label: &str, val: &mut String, hint: &str, tip: &str) {
         ui.label(RichText::new(label).size(10.5).color(pal.text3).monospace());
         ui.add_sized(
             Vec2::new(ui.available_width(), 24.0),
             egui::TextEdit::singleline(val)
                 .hint_text(hint.to_string())
                 .font(FontId::new(11.0, FontFamily::Name("__jbmono".into()))),
-        );
+        )
+        .on_hover_text(tip);
         ui.add_space(5.0);
     }
 
-    fn combo(ui: &mut Ui, pal: &Pal, id: &str, sel: &mut usize, opts: &[&str]) {
+    fn combo(ui: &mut Ui, pal: &Pal, id: &str, sel: &mut usize, opts: &[&str], tip: &str) {
         egui::ComboBox::from_id_salt(id)
             .selected_text(RichText::new(opts[*sel]).size(11.5).monospace())
             .width(160.0)
@@ -1984,22 +2082,61 @@ impl App {
                         *sel = i;
                     }
                 }
-            });
+            })
+            .response
+            .on_hover_text(tip);
     }
 
-    fn cb(ui: &mut Ui, pal: &Pal, label: &str, v: &mut bool) {
-        ui.checkbox(v, RichText::new(label).size(11.5).color(pal.text2).monospace());
+    fn cb(ui: &mut Ui, pal: &Pal, label: &str, v: &mut bool, tip: &str) {
+        ui.checkbox(v, RichText::new(label).size(11.5).color(pal.text2).monospace())
+            .on_hover_text(tip);
         ui.add_space(2.0);
     }
 
     fn rail(&mut self, ui: &mut Ui, pal: &Pal) {
         Self::group(ui, pal, "PLAYLISTS", |ui, pal| {
-            ui.label(
-                RichText::new("\u{25be} Technik Alarms \u{00b7} 8 tracks")
-                    .size(11.5)
-                    .color(pal.text2)
-                    .monospace(),
-            );
+            let mut removed: Option<usize> = None;
+            let mut idx = 0usize;
+            while idx < self.playlists.len() {
+                let pl = &self.playlists[idx];
+                let name = if pl.title.is_empty() {
+                    format!("\u{25be} {}", url_name(&pl.url))
+                } else {
+                    format!(
+                        "\u{25be} {} \u{00b7} {} track{}",
+                        pl.title,
+                        pl.count,
+                        if pl.count == 1 { "" } else { "s" }
+                    )
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(name)
+                            .size(11.5)
+                            .color(pal.text2)
+                            .monospace(),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("\u{2715}").size(10.0).color(pal.text3).monospace(),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE),
+                        )
+                        .on_hover_text("remove this playlist from the rail")
+                        .clicked()
+                    {
+                        removed = Some(idx);
+                    }
+                });
+                idx += 1;
+            }
+            if let Some(i) = removed {
+                self.playlists.remove(i);
+                self.cfg.playlists = self.playlists.clone();
+                self.cfg.save();
+            }
             ui.add_space(5.0);
             ui.add_sized(
                 Vec2::new(ui.available_width(), 26.0),
@@ -2035,6 +2172,32 @@ impl App {
                     self.cfg.overflow = OVERFLOWS[self.overflow].to_string();
                     self.cfg.duration_tol_s = self.dur_tol;
                     self.cfg.bp_throttle_s = self.bp_throttle;
+                    // remember the pasted links in the rail (deduped by
+                    // url, newest first); a single-playlist batch gets its
+                    // title + count backfilled when the plan arrives
+                    let mut added = false;
+                    for l in &parsed {
+                        if !self.playlists.iter().any(|p| p.url == l.url) {
+                            self.playlists.insert(
+                                0,
+                                SavedPlaylist {
+                                    url: l.url.clone(),
+                                    title: String::new(),
+                                    count: 0,
+                                },
+                            );
+                            added = true;
+                        }
+                    }
+                    if added {
+                        self.cfg.playlists = self.playlists.clone();
+                        self.cfg.save();
+                    }
+                    if parsed.len() == 1 {
+                        // set even when the url was already listed, so a
+                        // re-paste still refreshes title + count
+                        self.pending_pl = Some(parsed[0].url.clone());
+                    }
                     let (tx, rx) = mpsc::channel();
                     self.rx = Some(rx);
                     self.busy = true;
@@ -2061,7 +2224,8 @@ impl App {
                     egui::TextEdit::singleline(&mut self.save_to)
                         .hint_text(r"C:\Music".to_string())
                         .font(FontId::new(11.0, FontFamily::Name("__jbmono".into()))),
-                );
+                )
+                .on_hover_text(TIP_SAVE_TO);
                 // pyw's folder browse: native pick-folder, starting where
                 // the field already points when that is a real directory.
                 if ui
@@ -2081,41 +2245,43 @@ impl App {
                 }
             });
             ui.add_space(5.0);
-            Self::cb(ui, pal, "subfolder per playlist", &mut self.folder);
+            Self::cb(ui, pal, "subfolder per playlist", &mut self.folder, TIP_SUBFOLDER);
         });
 
         Self::group(ui, pal, "OUTPUT", |ui, pal| {
             ui.label(RichText::new("format").size(10.5).color(pal.text3).monospace());
-            Self::combo(ui, pal, "fmt", &mut self.format, &FORMATS);
+            Self::combo(ui, pal, "fmt", &mut self.format, &FORMATS, TIP_FORMATS);
             ui.add_space(5.0);
             ui.label(RichText::new("quality").size(10.5).color(pal.text3).monospace());
-            Self::combo(ui, pal, "qual", &mut self.quality, &QUALITIES);
+            Self::combo(ui, pal, "qual", &mut self.quality, &QUALITIES, TIP_QUALITY);
             ui.add_space(6.0);
-            Self::cb(ui, pal, "embed tags", &mut self.embed_tags);
-            Self::cb(ui, pal, "embed cover", &mut self.embed_cover);
-            Self::cb(ui, pal, "retry DRM-blocked on YouTube", &mut self.retry_drm);
-            Self::cb(ui, pal, "skip already-downloaded", &mut self.skip_dl);
+            Self::cb(ui, pal, "embed tags", &mut self.embed_tags, TIP_EMBED_TAGS);
+            Self::cb(ui, pal, "embed cover", &mut self.embed_cover, TIP_EMBED_COVER);
+            Self::cb(ui, pal, "retry DRM-blocked on YouTube", &mut self.retry_drm, TIP_RETRY_DRM);
+            Self::cb(ui, pal, "skip already-downloaded", &mut self.skip_dl, TIP_SKIP);
         });
 
         Self::group(ui, pal, "TIMING & RETRY", |ui, pal| {
-            Self::cb(ui, pal, "random pause between downloads", &mut self.random_pause);
+            Self::cb(ui, pal, "random pause between downloads", &mut self.random_pause, TIP_PAUSE);
             ui.horizontal(|ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.pause_min)
                         .range(0.0..=10.0)
                         .speed(0.05)
                         .suffix("s"),
-                );
+                )
+                .on_hover_text(TIP_PAUSE_RANGE);
                 ui.label(RichText::new("\u{2013}").color(pal.text3));
                 ui.add(
                     egui::DragValue::new(&mut self.pause_max)
                         .range(0.0..=30.0)
                         .speed(0.05)
                         .suffix("s"),
-                );
+                )
+                .on_hover_text(TIP_PAUSE_RANGE);
             });
             ui.add_space(2.0);
-            Self::cb(ui, pal, "retry rate-limited", &mut self.retry_rl);
+            Self::cb(ui, pal, "retry rate-limited", &mut self.retry_rl, TIP_RL);
         });
 
         Self::group(ui, pal, "TITLE CLEANING", |ui, _pal| {
@@ -2124,6 +2290,7 @@ impl App {
                     let active = self.clean[i];
                     if ui
                         .selectable_label(active, RichText::new(*lab).size(10.5).monospace())
+                        .on_hover_text(CLEAN_TIPS[i])
                         .clicked()
                     {
                         self.clean[i] = !active;
@@ -2133,13 +2300,13 @@ impl App {
         });
 
         Self::group(ui, pal, "DOWNLOAD OPTIONS", |ui, pal| {
-            Self::cb(ui, pal, "weak match \u{2192} edit to SC", &mut self.weak_edit_sc);
-            Self::cb(ui, pal, "auto-confirm weak", &mut self.auto_weak);
-            Self::cb(ui, pal, "beatport AAC 256", &mut self.beatport_aac);
-            Self::cb(ui, pal, "beatport only", &mut self.beatport_only);
+            Self::cb(ui, pal, "weak match \u{2192} edit to SC", &mut self.weak_edit_sc, TIP_WEAK_EDIT);
+            Self::cb(ui, pal, "auto-confirm weak", &mut self.auto_weak, TIP_AUTO_WEAK);
+            Self::cb(ui, pal, "beatport AAC 256", &mut self.beatport_aac, TIP_AAC);
+            Self::cb(ui, pal, "beatport only", &mut self.beatport_only, TIP_BP_ONLY);
             ui.add_space(3.0);
             ui.label(RichText::new("quota overflow").size(10.5).color(pal.text3).monospace());
-            Self::combo(ui, pal, "ovf", &mut self.overflow, &OVERFLOWS);
+            Self::combo(ui, pal, "ovf", &mut self.overflow, &OVERFLOWS, TIP_OVF);
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("dur tol").size(10.5).color(pal.text3).monospace());
@@ -2148,7 +2315,8 @@ impl App {
                         .range(0.0..=60.0)
                         .speed(0.1)
                         .suffix("s"),
-                );
+                )
+                .on_hover_text(TIP_DUR_TOL);
             });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("bp throttle").size(10.5).color(pal.text3).monospace());
@@ -2157,24 +2325,25 @@ impl App {
                         .range(0.0..=10.0)
                         .speed(0.05)
                         .suffix("s"),
-                );
+                )
+                .on_hover_text(TIP_BP_THROTTLE);
             });
             ui.add_space(2.0);
-            Self::cb(ui, pal, "redo FLAC when quota frees", &mut self.redo_flac);
+            Self::cb(ui, pal, "redo FLAC when quota frees", &mut self.redo_flac, TIP_REDO);
         });
 
         Self::group(ui, pal, "COOKIES", |ui, pal| {
             ui.label(RichText::new("source").size(10.5).color(pal.text3).monospace());
-            Self::combo(ui, pal, "ck", &mut self.cookie_src, &COOKIES);
+            Self::combo(ui, pal, "ck", &mut self.cookie_src, &COOKIES, TIP_COOKIES);
             if self.cookie_src == 4 {
                 ui.add_space(5.0);
-                Self::field(ui, pal, "cookies file", &mut self.cookie_file, "Netscape cookies.txt");
+                Self::field(ui, pal, "cookies file", &mut self.cookie_file, "Netscape cookies.txt", TIP_COOKIE_FILE);
             }
         });
 
         Self::group(ui, pal, "REKORDBOX", |ui, pal| {
-            Self::cb(ui, pal, "sync after download", &mut self.rb_sync);
-            Self::field(ui, pal, "rekordbox folder", &mut self.rb_folder, "Soundcloud Playlists");
+            Self::cb(ui, pal, "sync after download", &mut self.rb_sync, TIP_RB);
+            Self::field(ui, pal, "rekordbox folder", &mut self.rb_folder, "Soundcloud Playlists", TIP_RB_FOLDER);
         });
 
         // railfoot

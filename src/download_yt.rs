@@ -142,7 +142,10 @@ mod watch_url_tests {
     }
 }
 
-pub fn yt_opts(cfg: &Config, ffmpeg: Option<&Path>, folder: &Path, archive: Option<&Path>) -> YtOpts {
+/// `source` names the site the download comes from ("sc" | "yt") and only
+/// matters for `format: "auto"`: the SC side keeps the original audio, the
+/// YT side takes m4a. Every explicit format ignores it.
+pub fn yt_opts(cfg: &Config, ffmpeg: Option<&Path>, folder: &Path, archive: Option<&Path>, source: &str) -> YtOpts {
     let mut args: Vec<String> = vec![
         "--ignore-config".into(),
         "--windows-filenames".into(),
@@ -182,6 +185,24 @@ pub fn yt_opts(cfg: &Config, ffmpeg: Option<&Path>, folder: &Path, archive: Opti
             );
             args.push("--merge-output-format".into());
             args.push("mp4".into());
+        }
+        "auto" => {
+            // Per-source best: SoundCloud keeps its original audio (mp3 V0
+            // / opus - a FLAC box around a lossy stream is 2-4x the size
+            // for nothing); YouTube takes m4a, the codec rekordbox and the
+            // CDJ firmware actually play (opus does not).
+            if source == "yt" {
+                args.push("--format".into());
+                args.push(
+                    "bestaudio[ext=m4a]/bestaudio[format_id!*=preview]/best[format_id!*=preview]"
+                        .into(),
+                );
+            } else {
+                args.push("--format".into());
+                args.push("bestaudio[format_id!*=preview]/best[format_id!*=preview]".into());
+                args.push("--format-sort".into());
+                args.push("acodec,asr".into());
+            }
         }
         "keep" => {
             args.push("--format".into());
@@ -1139,7 +1160,7 @@ mod tests {
     #[test]
     fn flac_opts_carry_extract_audio() {
         let c = cfg();
-        let o = yt_opts(&c, None, Path::new(r"C:\Music\PL"), None);
+        let o = yt_opts(&c, None, Path::new(r"C:\Music\PL"), None, "sc");
         let j = o.args.join(" ");
         assert!(j.contains("--extract-audio"), "{j}");
         assert!(j.contains("--audio-format flac"), "{j}");
@@ -1157,11 +1178,11 @@ mod tests {
         let mut c = cfg();
         c.format = "mp3".into();
         c.quality = "best".into();
-        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None);
+        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None, "sc");
         let j = o.args.join(" ");
         assert!(j.contains("--audio-quality 0"), "{j}");
         c.quality = "320".into();
-        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None);
+        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None, "sc");
         assert!(o.args.join(" ").contains("--audio-quality 320"));
     }
 
@@ -1169,13 +1190,29 @@ mod tests {
     fn mp4_and_keep_formats() {
         let mut c = cfg();
         c.format = "mp4".into();
-        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None);
+        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None, "sc");
         let j = o.args.join(" ");
         assert!(j.contains("--merge-output-format mp4"), "{j}");
         c.format = "keep".into();
-        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None);
+        let o = yt_opts(&c, None, Path::new(r"C:\Music"), None, "sc");
         let j = o.args.join(" ");
         assert!(j.contains("--format-sort acodec,asr"), "{j}");
+        assert!(!j.contains("--extract-audio"), "{j}");
+    }
+
+    #[test]
+    fn auto_format_follows_the_source() {
+        let mut c = cfg();
+        c.format = "auto".into();
+        // SC side: the original audio, no re-encode box.
+        let sc = yt_opts(&c, None, Path::new(r"C:\Music"), None, "sc");
+        let j = sc.args.join(" ");
+        assert!(j.contains("--format-sort acodec,asr"), "{j}");
+        assert!(!j.contains("--extract-audio"), "{j}");
+        // YT side: m4a, the codec rekordbox and CDJs play.
+        let yt = yt_opts(&c, None, Path::new(r"C:\Music"), None, "yt");
+        let j = yt.args.join(" ");
+        assert!(j.contains("bestaudio[ext=m4a]"), "{j}");
         assert!(!j.contains("--extract-audio"), "{j}");
     }
 
