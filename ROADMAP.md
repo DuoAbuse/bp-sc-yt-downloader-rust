@@ -1,0 +1,195 @@
+# ROADMAP.md — bpdl (Rust rewrite), R-phases
+
+*Written 2027-01-02 (Europe/Berlin) at v0.3.1 (HEAD `157dde5`), tree clean.
+Replaces `FUSED_APP_ROADMAP.md` (F0–F7, closed at tag `fused-v2.0.0`) as the
+active plan for the Rust rewrite. The pyw fused app (`Beatport Downloader\`,
+v2.3.15 on disk) is the read-only parity target; `reference\` is its
+source-level copy. Ground rules and workspace rules live in the workspace
+`AGENTS.md`; §6 below carries the subset that binds this repo.*
+
+---
+
+## 0. End goal
+
+> Paste a **SoundCloud playlist** (or any BP/SC/YT links). Every track is
+> planned once through the source router — engine search → match gate →
+> tier → quota policy — reviewed in the plan table, then downloaded:
+> **engine/Beatport FLAC first, gated SoundCloud next (sc-gate-dl),
+> SoundCloud best-available, YouTube as the DRM/gate fallback** — into
+> `C:\Music`, tagged, drawn from state (no widget sync), with a headless
+> CLI twin of the whole cascade.
+
+## 1. Phase ledger (shipped)
+
+| Step | What | Commits / tag | Date |
+|---|---|---|---|
+| Design | grill rounds 1–2 answered; layout (b) preview; identity + port-order decisions (README) | `af77a7d`, `62d22d7`, `dd60ede` | 2027-01-01 |
+| P1 — egui shell | topbar, 9-group rail, plan table, plan bar, detail strip, log; JetBrains Mono; wgpu came later | `edc3129`, `370b0e4` — **tag v0.1.0** | 2027-01-01 |
+| P2 — real plan | plan from pasted BP/SC/YT links; flat-extract playlists into per-track rows at plan time; table scroll, persistent playlist rail, auto format, hover tips; startup resolve drops the mock seed | `754abf3`, `fd4ed1c`, `a2c56c6`, `c4ffe2f`, `2be5584`, `72edfd4` | 2027-01-01 |
+| P3a/3b — download run | Beatport download-engine ladder port; the end-to-end Download run wired; finalize + clippy sweep | `8ef89e5`, `9382c9b`, `467a2b3` | 2027-01-01/02 |
+| Runtime fixes | wgpu renderer (glow presented blank on this machine); windowless subsystem (PE 3 → windows); CREATE_NO_WINDOW on every child spawn | `6277c95`, `60cc196`, `577c2b9` | 2027-01-02 |
+| Accounts + lanes | Beatport sign-in + lane switching in the topbar; topbar cluster work (brand drop, theme pin, lane ghost slot, left anchor) | `7d48ebf`, `98ec317`, `3a48919`, `c763501`, `a2a29e9`, `6bb700f`, `7a32ee6`, `f019172` | 2027-01-02 |
+| Go+ routing | plan-time Go+ detection from media.transcodings; SC identity stamp on YT fallback; US date normalize | `d4c5007`, `f2dd85f` | 2027-01-02 |
+| Compare-strip semantics | feed the strip from real plan rows; from badge split into source + delivery columns; three cards for delivery-only rows; source-left/delivery-right; delivery card labels the variant's provider (TIDAL/QOBUZ/… instead of hardcoded BEATPORT) | `a873114`, `b4a9d39`, `752b8f0`, `6cb61a6`, `c04ecfa`, `96e3dfb`, `a9e726c`, `d7ed81f`, `79980dc`, `d3a5de9` | 2027-01-02 |
+| v0.2.0 | version readout in the topbar (`env!("CARGO_PKG_VERSION")`) | `850dcd5` — **tag v0.2.0** | 2027-01-02 |
+| v0.2.1 | 2027-01-02 m4a-run forensics → two gate fixes: **title-vouch credit rescue** (uploader-credit rows like "Kobosil / Vlace & KSN \| Hurt You" stop emptying the candidate pool) + **one retry on empty searches** (cache-evict, 2 s backoff — the burst-flap class) | `bb6149a` (tests), `3763ee6` — **tag v0.2.1** | 2027-01-02 |
+| v0.3.0 | **SC-GATE source**: Hypeddit/Droploud/… download gates walked by the DuoAbuse/Hypeddit fork (Bun + CloakBrowser, ten providers); `sc_gate.rs` detection + batch runner, gate worker phase, retry-list landing, preflight warn | `bf4c27d` — **tag v0.3.0** | 2027-01-02 |
+| v0.3.1 | SC-GATE lane identity (violet; per-provider tooltip; strip delivery card reads SC-GATE); envelope top-level-error pin | `129718c`, `157dde5` — **tag v0.3.1** | 2027-01-02 |
+
+Tests: **227+** passing at v0.3.0 (gate corpus, matcher, routing, sc-gate
+provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
+(live-network pins).
+
+## 2. Live state at roadmap time (2027-01-02 ~18:50)
+
+- **Repo:** v0.3.1, HEAD `157dde5`, tree clean, tags v0.1.0…v0.3.1 on
+  `DuoAbuse/bp-sc-yt-downloader-rust` (branch `master`). 25 Rust modules,
+  ~950 KB src. App running the current build.
+- **Engine provider outage (server-side):** the beatport-downloader.com
+  engine's non-BP providers are dark — its own `provider_statuses` in the
+  search response: `tidal = EMPTY`, `qobuz/deezer/amazon = DISABLED`,
+  `spotify/beatport = SUCCESS`. Down since before 13:18; five authenticated
+  probes (13:25→18:45) all return beatport-only rows. A watcher
+  (`_probe\watch_tidal.pyw`, poll 56/72 at 18:45, timeout ~20:08) polls five
+  morning-tidal queries every 5 min and restarts bpdl on the first
+  non-beatport row. Consequence in the plan: row 007 USH — CHERRY BLOSSOM
+  (on tidal.com as track 558124645) has no match → SC(Go+)→YouTube, the
+  correct steady state until the provider answers.
+- **The 2027-01-02 14:27 download run:** 21 rows → 7 BP-FLAC, 11 SC .m4a,
+  3 YT .mp4. All 14 SC-source searches returned 0 candidates (burst-flap
+  tail of the outage window); re-probes minutes later all returned rows.
+  12 of 14 fell through correctly (8 SC-only edits, 4 genuinely absent from
+  BP); **2 misroutes** — WATCH OUT (pure flap victim) and Hurt You (flap +
+  the uploader-credit gate bug) — both fixed in v0.2.1, pinned by
+  characterization tests, **awaiting a real plan re-run to verify**.
+- **SC-GATE is live:** gated SC rows route through the sc-gate-dl fork;
+  gated pill + violet lane identity in the UI.
+
+## 3. In flight (pre-R1, no phase needed)
+
+1. **Tidal revival watch** — watcher until ~20:08; on BACK it restarts
+   bpdl, the resolve re-finds `ti_558124645`, and the strip's card goes
+   TIDAL. Then verify end-to-end: the download delivers a genuine FLAC
+   through the engine's tidal lane (quota charges 1 FLAC).
+2. **Real plan re-run** — re-resolve + download the 21-track playlist on
+   v0.2.1+: Hurt You and WATCH OUT must land as BP FLAC; the m4a class
+   should shrink to the true SC-only edits.
+3. **Engine-side recovery** — the operator re-pairs tidal on the engine
+   (outside the app; `check_tidal.pyw` / the watcher tell us when).
+
+## 4. Phases
+
+### R1 — Match trust & visibility
+
+- **Verdict card**: the compare strip's verdict panel redesign — the
+  standing "should still be worked on" item. Strip semantics are settled
+  (source left, delivery right, provider-labelled card); the verdict
+  content is what's open.
+- **Match-why depth**: full gate-by-gate breakdown per candidate (FUSED §8
+  idea 8 — the strip chips show ≤8 reason segments; the breakdown shows
+  artist/title/remix/duration/year/ISRC verdicts individually).
+- **Close the in-flight items**: the re-run verifies the v0.2.1 fixes;
+  TIDAL gets its live render proof (`d3a5de9`'s one unproven branch —
+  unit-tested, never eye-verified because no tidal row existed at capture
+  time).
+- **Acceptance:** verdict card reviewed in the GUI on real rows; the re-run
+  lands Hurt You + WATCH OUT as BP FLAC; the TIDAL card captured live (or
+  pinned-test proof + provider-return note if it stays down).
+
+### R2 — Plan persistence & pinning
+
+- `bp-plan-last.json` becomes **readable** (write-only today, both repos):
+  load/merge on start instead of discarding.
+- A fresh resolve that finds **nothing keeps a known match** (outage
+  survival — the exact hole that erased this morning's tidal match at the
+  13:18 re-resolve).
+- **Per-row pin**: manual variant override (e.g. pin `ti_558124645` onto
+  row 007) that survives re-resolves.
+- **Acceptance:** provider-down restart → matches survive; a pinned row
+  survives; a deliberate re-resolve can still replace unpinned rows.
+
+### R3 — Library & dedup
+
+- The dup probe (`library.rs`, ported from `_disk_match`/`already_on_disk`)
+  is wired into the YT path and the plan-bar dup chip; R3 makes it a
+  **plan-time skip policy**: playlist folder first, then `C:\Music`,
+  skipped rows stay visible with reason. Quota + time savings on re-runs.
+- **Acceptance:** re-running a downloaded playlist skips existing files;
+  dedup visible in the plan bar; no false skips on near-title edits.
+
+### R4 — Bulk & overnight ramp (F5 parity)
+
+- `retry_failed` exists (button + retry list, sc-gate rows included);
+  R4 adds the full re-routing: day-reset quota, re-plan through the router,
+  pending-WEAK auto-accepted at retry, verbatim replay as fallback.
+- **Headless CLI `--plan/--out`** (house rule; `main.rs` is GUI-only
+  today — entries in, plan out, whole cascade without the window).
+- Rate ramp/throttle discovery, worker caps, progress persistence.
+- **Acceptance:** 50+ track playlist unattended; failures re-routable the
+  next day; CLI plan ≡ GUI plan on the same entries.
+
+### R5 — Rekordbox rewire (F6)
+
+- Post-download sync port: SQLCipher4 `master.db` write (key via
+  Blowfish-ECB on the rekordboxAgent options blob), 78-column djmdContent
+  insert, 5 safety gates, `prune_replaced`, `auto_apply`/`parent_folder`
+  config (pyw hooks live at 12359 / 13166–13362).
+- **Acceptance:** the user's existing rekordbox flow works unchanged on
+  bpdl output.
+
+### R6 — Live acceptance (F7)
+
+- **Hard Techno V2** (`soundcloud.com/lvga_mp3/sets/hard-techno-v2`, 144
+  entries — 47 DRM, gated cohort, covers/leet/diacritics) full cascade into
+  `C:\Music`: counts reconciled (delivered + explained failures), matcher
+  spot-checks, DRM→YT + SC-GATE + BP lanes all exercised, quota spread
+  across days per the overflow policy.
+- **Acceptance:** 144 reconciled, zero unexplained failures, user launches
+  and confirms — **declare ready, tag v1.0.0**.
+
+## 5. Parked / candidates
+
+- **BPM cross-check** when the SC description exposes BPM (FUSED §8 #10).
+- **Spectral fake-lossless spot check** on PRO "24-bit"-claimed deliveries
+  (FUSED §8 #11).
+- **Future BP acquisition lanes** behind the lane interface: trial
+  stacking, dj-pool packs, StreamToFlac, soulseek (FUSED §4.3).
+- **Engine-era housekeeping**: token watch + rekordbox re-link after
+  rotation, pick keeper of the duplicate `C:\Music` FLAC, remux tidy of the
+  256k test file.
+- **Credential policy** (decided, to document): save session (Bearer +
+  cookie + license + email), never the password.
+- **pyw parity audits** (verify per item during R4/R6, don't rebuild what
+  the state-drawn rewrite already covers): quota day-rollover meter, WEAK
+  double-click confirm UX, signup widget re-test (429 rate-limit), lane-2
+  trial activation, pyw-era compare-strip audit fixes F1/F5/F6.
+- **Compare-strip pyw-era audit items** (`_cmp_cover_mem` clear per plan
+  change, dead-worker ghost, stale-idx fallback) — most die in the
+  state-drawn rewrite; confirm each against the Rust strip before closing.
+
+## 6. Rules of the road (this repo)
+
+1. **GUI change = rebuild + relaunch + commit + push, same turn** — stop
+   the running `bpdl` first (it holds the release exe), `cargo build
+   --release`, `Start-Process` detached, confirm the PID; explicit-path
+   `git add`, conventional commit, branch `master`. (AGENTS.md, permanent.)
+2. **Version bumps**: `Cargo.toml` `version` is the single authority
+   (`--version`, engine User-Agent, topbar readout); `plan.rs
+   ENGINE_VERSION` is the pyw plan-format port — never bump it with the
+   app. The bump commit carries `Cargo.lock` and gets the annotated tag
+   `vX.Y.Z` on the same commit; `git push origin master --tags`. Tags so
+   far: v0.1.0, v0.2.0, v0.2.1, v0.3.0, v0.3.1.
+3. **Shared workspace**: fresh reads before edits, explicit-path staging
+   (parallel sessions share `E:\Strata Workspace`), no exotic glyphs in
+   commit anchors.
+4. **Windowless everything**: probes via pythonw + file redirects (no
+   console children); no-flash hop/occluded capture rule; `CREATE_NO_WINDOW`
+   on every child spawn.
+5. **Read-only**: `reference\` and the pyw project — the rewrite copies
+   from them, never the reverse.
+
+## Status log
+
+| Date | Event |
+|---|---|
+| 2027-01-02 | Roadmap written at v0.3.1 (HEAD `157dde5`): phase ledger from git (v0.1.0…v0.3.1), live state (engine provider outage under watcher poll 56/72, the 14:27 run forensics, SC-GATE live), in-flight items (tidal revival watch, Hurt You/WATCH OUT re-run), R1–R6 with acceptance criteria, parked list, repo rules. Docs only, no code. |
