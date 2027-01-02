@@ -168,8 +168,8 @@ pub struct PlanRow {
     pub from: Platform,
     /// The platform of the pasted link the row came from, keyed on the
     /// entry URL - a SC-playlist row that matched a BP variant is still a
-    /// SoundCloud upload. The compare bar's left card labels with this,
-    /// except a YT delivery (DRM/Go+ flip) which labels YOUTUBE.
+    /// SoundCloud upload. The compare bar's left card (the source) labels
+    /// with this; the right card labels the delivery (`from`).
     pub entry_plat: Platform,
     pub before: String,
     /// Index in `before` where the red span starts (the removed label);

@@ -1965,10 +1965,11 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         return;
     };
 
-    // Always three cards: source | verdict | BP-or-"no match". A
-    // delivery-only row (no BP candidate) keeps the same shape - the
-    // source card stands alone, the verdict stays empty, and the right
-    // card says "no match" with the reason underneath.
+    // Always three cards: source | verdict | delivery. The left card is the
+    // pasted link's platform - where the row came from. The right card is
+    // what the run downloads from: BEATPORT for a match, SOUNDCLOUD for an
+    // SC fallback, YOUTUBE for a DRM/Go+ flip or a pasted YT URL. The
+    // verdict stays empty on delivery-only rows.
     let total_w = st.width() - pad * 2.0;
     let sc_w = total_w * 0.30;
     let vd_w = total_w * 0.34;
@@ -1977,19 +1978,13 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
     let y0 = st.min.y + pad;
     let h = st.height() - pad * 2.0;
 
-    // source card (left): the platform that actually feeds the row - the
-    // delivery when it reads YouTube (a DRM/Go+ SC flip downloads from
-    // YT, so the card says YOUTUBE), else the pasted link's platform (a
-    // SC playlist upload that matched a BP variant still labels
-    // SoundCloud here).
+    // source card (left): the pasted link's platform - where the row came
+    // from. A SC-playlist upload that matched a BP variant, or that flips
+    // to a YT download, still labels SoundCloud here; the right card
+    // carries the delivery platform.
     let sc_r = egui::Rect::from_min_size(egui::pos2(x0, y0), Vec2::new(sc_w, h));
     card(ui, pal, sc_r);
-    let src_plat = if row.from == Platform::YouTube {
-        Platform::YouTube
-    } else {
-        row.entry_plat
-    };
-    let (plat_label, plat_col) = match src_plat {
+    let (plat_label, plat_col) = match row.entry_plat {
         Platform::SoundCloud => ("SOUNDCLOUD", pal.sc),
         Platform::YouTube => ("YOUTUBE", pal.yt),
         Platform::Beatport => ("BEATPORT", pal.bp),
@@ -2077,7 +2072,10 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
             }
     }
 
-    // right card: the BP match, or "no match" with the reason
+    // right card: the delivery - what the run actually downloads from. A
+    // BP match shows the chosen variant; an SC fallback or a YT flip shows
+    // the upload's cleansed title and credit line under the delivery's
+    // platform label.
     let bp_r = egui::Rect::from_min_size(egui::pos2(vd_r.max.x + gap, y0), Vec2::new(bp_w, h));
     card(ui, pal, bp_r);
     let mut cy = bp_r.min.y + 16.0;
@@ -2094,21 +2092,17 @@ fn paint_strip(ui: &mut Ui, pal: &Pal, st: egui::Rect, row: Option<&PlanRow>, ap
         cy += text_h(ui, bp_s1, bp_tw).max(14.0) + 3.0;
         paint_t(ui, bx, cy, RichText::new(fit1(ui, &row.bp_sub2, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
     } else {
-        paint_t(ui, bx, cy, RichText::new("NO MATCH").size(9.5).color(pal.text2).strong().monospace(), bp_w);
-        cy += 20.0;
-        let nm = RichText::new(fit1(ui, &row.why, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
-        paint_t(ui, bx, cy, nm.clone(), bp_tw);
-        cy += text_h(ui, nm, bp_tw).max(16.0) + 4.0;
-        let label = match row.from {
-            Platform::YouTube => "delivery \u{00b7} youtube",
-            Platform::Beatport => "delivery \u{00b7} beatport",
-            Platform::SoundCloud => "delivery \u{00b7} soundcloud",
+        let (plat_label, plat_col) = match row.from {
+            Platform::SoundCloud => ("SOUNDCLOUD", pal.sc),
+            Platform::YouTube => ("YOUTUBE", pal.yt),
+            Platform::Beatport => ("BEATPORT", pal.bp),
         };
-        let t = RichText::new(label).size(9.5).color(pal.text2).monospace();
-        let w = measure(ui, t.clone()) + 12.0;
-        let cr = egui::Rect::from_min_size(egui::pos2(bx, cy - 8.5), Vec2::new(w, 17.0));
-        pill(ui, cr, pal.band, Some(pal.line), 8.0);
-        paint_t(ui, cr.min.x + 6.0, cy, t, w - 12.0);
+        paint_t(ui, bx, cy, RichText::new(plat_label).size(9.5).color(plat_col).strong().monospace(), bp_w);
+        cy += 20.0;
+        let dl_t = RichText::new(fit1(ui, &row.after, 12.0, bp_tw)).size(12.0).color(pal.text).monospace();
+        paint_t(ui, bx, cy, dl_t.clone(), bp_tw);
+        cy += text_h(ui, dl_t, bp_tw).max(16.0) + 4.0;
+        paint_t(ui, bx, cy, RichText::new(fit1(ui, &row.sc_sub, 10.5, bp_tw)).size(10.5).color(pal.text3).monospace(), bp_tw);
     }
 }
 
