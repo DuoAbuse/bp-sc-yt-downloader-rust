@@ -81,20 +81,41 @@ provider matrix + envelope, bp_client retry, strip labels, …); 5 ignored
 
 ### R1 — Match trust & visibility
 
-- **Verdict card**: the compare strip's verdict panel redesign — the
-  standing "should still be worked on" item. Strip semantics are settled
-  (source left, delivery right, provider-labelled card); the verdict
-  content is what's open.
-- **Match-why depth**: full gate-by-gate breakdown per candidate (FUSED §8
-  idea 8 — the strip chips show ≤8 reason segments; the breakdown shows
-  artist/title/remix/duration/year/ISRC verdicts individually).
+- **Verdict card redesign** (the standing "should still be worked on"
+  item). Strip semantics are settled (source left, delivery right,
+  provider-labelled card); the verdict content is the open half. The
+  data path already exists end-to-end — `gate()` fills the full
+  `Gates` surface (pool, credit, identity, remix, duration+Δ, year,
+  ISRC, BPM diff, score, edit states, swap, reason_note,
+  `rows: Vec<RowInfo>`), `route_bp`/`route_one` carry it on
+  `Routed.gates`, `plan.rs` serialises it into the plan JSON, and
+  `plan_row()` is the one place that drops it for the flat `why`
+  string. R1 is rendering work: `PlanRow` carries `gates`; the verdict
+  card renders:
+  - header: tier word + chosen id (`EXACT · 23288829`);
+  - one line per gate — artist/credit, title, remix, duration (Δ),
+    year, ISRC — state-coloured marks, mono aligned columns;
+  - footer: score + pool context (`score 0.94 · pool 9/38`), swap /
+    reason_note when present;
+  - WEAK-pending keeps its Accept/Reject buttons (the signature chips
+    die — the gate lines are the same information, untruncated);
+  - no-match rows stop being an empty card: the failure-side why
+    renders there (reason_note, or the pool/credit state that killed
+    it) — the misroute-debugging case from the 14:27 run.
+- **Match-why depth** (FUSED §8 idea 8): the per-candidate inspector.
+  `RowInfo` (id, title, mix, artist, duration, year, credit, identity,
+  remix/duration/year/ISRC states, title_exact, author_ok, score) is
+  built by the gate and mirrored from pyw but never read (`dead_code`
+  today); the inspector lists the top candidates by score with their
+  per-state verdicts, behind the verdict card.
 - **Close the in-flight items**: the re-run verifies the v0.2.1 fixes;
   TIDAL gets its live render proof (`d3a5de9`'s one unproven branch —
-  unit-tested, never eye-verified because no tidal row existed at capture
-  time).
-- **Acceptance:** verdict card reviewed in the GUI on real rows; the re-run
-  lands Hurt You + WATCH OUT as BP FLAC; the TIDAL card captured live (or
-  pinned-test proof + provider-return note if it stays down).
+  unit-tested, never eye-verified because no tidal row existed at
+  capture time).
+- **Acceptance:** verdict card reviewed in the GUI on real rows; the
+  re-run lands Hurt You + WATCH OUT as BP FLAC; the TIDAL card
+  captured live (or pinned-test proof + provider-return note if it
+  stays down).
 
 ### R2 — Plan persistence & pinning
 
