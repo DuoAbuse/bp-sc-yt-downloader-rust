@@ -1127,53 +1127,28 @@ impl eframe::App for App {
                 );
                 let cy = rect.center().y;
 
-                // right cluster
-                let mut rx = rect.max.x - 14.0;
-                // theme circle
-                let theme_rect =
-                    egui::Rect::from_center_size(egui::pos2(rx - 13.0, cy), Vec2::splat(26.0));
-                let resp = ui.interact(theme_rect, ui.make_persistent_id("theme"), egui::Sense::click());
-                ui.painter().circle_filled(theme_rect.center(), 13.0, pal.band);
-                ui.painter().circle_stroke(
-                    theme_rect.center(),
-                    13.0,
-                    Stroke::new(1.0_f32, if resp.hovered() { pal.accent } else { pal.line }),
-                );
-                let icon = RichText::new(if self.light { "\u{263e}" } else { "\u{2600}" })
-                    .size(13.0)
-                    .color(pal.text2)
-                    .monospace();
-                let iw = measure(ui, icon.clone());
-                paint_t(ui, theme_rect.center().x - iw / 2.0, cy, icon, 40.0);
-                if resp.clicked() {
-                    self.light = !self.light;
-                    self.cfg.theme = if self.light { "light".into() } else { "dark".into() };
-                    self.push_cfg();
-                    self.cfg.save();
-                    ctx.request_repaint();
-                }
-                rx -= 26.0 + 16.0;
-                // lane ghost + sign-in status (pyw's ghost line, left of
-                // the pills)
+                // Left-anchored cluster: the brand cluster used to own the
+                // left edge, and the native title bar carries the name now,
+                // so the strip starts at the same x it did. Order: segment,
+                // quota, sign-in, ghost, theme.
+                let mut x = rect.min.x + 14.0;
+                // lane ghost + sign-in status (the ghost paints at the END
+                // of the strip - see below)
                 let mut ghost = bp_client::lane_status(&self.cfg.lane);
                 if !self.signin_status.is_empty() {
                     ghost.push_str("  ");
                     ghost.push_str(&self.signin_status);
                 }
-                // The ghost is the one lane-dependent width in the right
-                // cluster: the my-streaming status is short (~128 px), the
-                // pro status runs to the 210 px cap. Since the cluster is
-                // laid out right-anchored, every px of ghost difference
-                // dragged the whole cluster - seg, quota, sign-in - sideways
-                // on a lane switch. So the ghost gets a FIXED slot: always
-                // reserve GHOST_SLOT px, truncate the string into it
-                // (pyw's _fit_px; paint_t's Extend galley paints through
-                // its max_w instead of truncating, so cut word-safe here,
-                // at the last space whose prefix + ellipsis still fits),
-                // and paint left-aligned, so the status text starts right
-                // of the sign-in pill instead of hugging the theme circle.
-                // The cluster - seg included - lands at the same x in
-                // every lane.
+                // The ghost is the one lane-dependent width in the strip:
+                // the my-streaming status is short (~128 px), the pro
+                // status runs to the 210 px cap. The ghost gets a FIXED
+                // slot: always reserve GHOST_SLOT px, truncate the string
+                // into it (pyw's _fit_px; paint_t's Extend galley paints
+                // through its max_w instead of truncating, so cut
+                // word-safe here, at the last space whose prefix +
+                // ellipsis still fits). It paints LAST, so every block
+                // before it - seg, quota, sign-in - lands at the same x
+                // in every lane.
                 const GHOST_SLOT: f32 = 210.0;
                 if measure(ui, RichText::new(ghost.clone()).size(10.5).color(pal.text3).monospace())
                     > GHOST_SLOT
@@ -1199,8 +1174,6 @@ impl eframe::App for App {
                     ghost = best.unwrap_or_else(|| format!("{}…", &ghost[..20.min(ghost.len())]));
                 }
                 let gt = RichText::new(ghost).size(10.5).color(pal.text3).monospace();
-                paint_t(ui, rx - GHOST_SLOT, cy, gt, GHOST_SLOT);
-                rx -= GHOST_SLOT + 16.0;
                 // sign-in pill - toggles the popover
                 let signin = RichText::new(if self.signin_busy {
                     "Signing in..."
@@ -1212,22 +1185,22 @@ impl eframe::App for App {
                 .monospace();
                 let sw = measure(ui, signin.clone()) + 20.0;
                 let pill_rect =
-                    egui::Rect::from_center_size(egui::pos2(rx - sw / 2.0, cy), Vec2::new(sw, 26.0));
+                    egui::Rect::from_min_size(egui::pos2(x, cy - 13.0), Vec2::new(sw, 26.0));
                 let resp = ui.interact(pill_rect, ui.make_persistent_id("signin"), egui::Sense::click());
                 pill(ui, pill_rect, pal.band, Some(if resp.hovered() { pal.accent } else { pal.line }), 13.0);
                 paint_t(ui, pill_rect.center().x - measure(ui, signin.clone()) / 2.0, cy, signin, sw);
                 if resp.clicked() {
                     self.signin_open = !self.signin_open;
                 }
-                rx -= sw + 16.0;
+                x += sw + 16.0;
                 // quota pill - the live pro meter (pe.quota_view)
                 let quota = RichText::new(self.quota_label()).size(11.5).color(pal.text2).monospace();
                 let qw = measure(ui, quota.clone()) + 20.0;
                 let q_rect =
-                    egui::Rect::from_center_size(egui::pos2(rx - qw / 2.0, cy), Vec2::new(qw, 26.0));
+                    egui::Rect::from_min_size(egui::pos2(x, cy - 13.0), Vec2::new(qw, 26.0));
                 pill(ui, q_rect, pal.band, Some(pal.line), 13.0);
-                paint_t(ui, q_rect.center().x - measure(ui, quota.clone()) / 2.0, cy, quota, qw);
-                rx -= qw + 22.0;
+                paint_t(ui, q_rect.min.x + 10.0, cy, quota, qw);
+                x += qw + 22.0;
                 // lane segmented - content-width cells (the design's .seg
                 // buttons). The fixed 75px thirds clipped "my streaming"
                 // (mono 11 ~= 86px) into the next label.
@@ -1238,11 +1211,12 @@ impl eframe::App for App {
                     widths.push(measure(ui, t) + 18.0);
                 }
                 let seg_w: f32 = widths.iter().sum::<f32>() + 4.0;
-                let seg_rect = egui::Rect::from_center_size(
-                    egui::pos2(rx - seg_w / 2.0, cy),
+                let seg_rect = egui::Rect::from_min_size(
+                    egui::pos2(x, cy - seg_h / 2.0),
                     Vec2::new(seg_w, seg_h),
                 );
                 pill(ui, seg_rect, pal.band, Some(pal.line), 8.0);
+                x += seg_w + 14.0;
                 let mut cx = seg_rect.min.x + 2.0;
                 for (i, (val, lab)) in LANES.iter().enumerate() {
                     let cw = widths[i];
@@ -1268,6 +1242,31 @@ impl eframe::App for App {
                         ctx.request_repaint();
                     }
                     cx += cw;
+                }
+                // ghost status + theme circle close the strip
+                paint_t(ui, x, cy, gt, GHOST_SLOT);
+                x += GHOST_SLOT + 14.0;
+                let theme_rect =
+                    egui::Rect::from_min_size(egui::pos2(x, cy - 13.0), Vec2::splat(26.0));
+                let resp = ui.interact(theme_rect, ui.make_persistent_id("theme"), egui::Sense::click());
+                ui.painter().circle_filled(theme_rect.center(), 13.0, pal.band);
+                ui.painter().circle_stroke(
+                    theme_rect.center(),
+                    13.0,
+                    Stroke::new(1.0_f32, if resp.hovered() { pal.accent } else { pal.line }),
+                );
+                let icon = RichText::new(if self.light { "\u{263e}" } else { "\u{2600}" })
+                    .size(13.0)
+                    .color(pal.text2)
+                    .monospace();
+                let iw = measure(ui, icon.clone());
+                paint_t(ui, theme_rect.center().x - iw / 2.0, cy, icon, 40.0);
+                if resp.clicked() {
+                    self.light = !self.light;
+                    self.cfg.theme = if self.light { "light".into() } else { "dark".into() };
+                    self.push_cfg();
+                    self.cfg.save();
+                    ctx.request_repaint();
                 }
             });
 
