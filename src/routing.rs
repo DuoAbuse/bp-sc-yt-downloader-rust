@@ -64,9 +64,10 @@ fn normalize_steps(raw: &str) -> Vec<String> {
 }
 
 impl Policy {
-    /// DEFAULTS ← config. The config has no source_mode/subfolder knobs
-    /// yet (grill: auto + playlist subfolder), so those pin to the pyw
-    /// defaults; the lane mapping is my_streaming→stream, pro_demo→pro.
+    /// DEFAULTS ← config. The lane mapping is my_streaming→stream,
+    /// pro_demo→pro; source_mode reads the config (R4-C added the knob -
+    /// the GUI keeps "auto", the CLI can set it), unknown values fall
+    /// back to "auto" like the pyw's.
     pub fn from_cfg(cfg: &Config) -> Self {
         let bp_lane = match cfg.lane.as_str() {
             "my_streaming" => "stream",
@@ -74,9 +75,17 @@ impl Policy {
             _ => "auto",
         }
         .to_string();
-        let source_mode = "auto".to_string();
+        let source_mode = match cfg.source_mode.trim() {
+            "bp_first" | "sc_only" | "bp_only" => cfg.source_mode.trim().to_string(),
+            _ => "auto".to_string(),
+        };
         let steps = normalize_steps(&cfg.overflow);
         let strict = steps.is_empty();
+        // pyw `_router_policy` @7592: the quota base rides the policy read -
+        // rolled lazily so a session open across midnight never plans
+        // (or re-routes a retry) against yesterday's counts.
+        let mut q = cfg.bp_quota.clone();
+        q.roll();
         Self {
             source_mode,
             bp_lane,
@@ -94,7 +103,7 @@ impl Policy {
             .to_string(),
             quota_flac_limit: 10,
             quota_aac_limit: 50,
-            quota_used: Quota::default(),
+            quota_used: Quota { flac: q.flac, aac: q.aac },
             strict,
         }
     }

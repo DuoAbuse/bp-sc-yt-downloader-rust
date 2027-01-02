@@ -399,6 +399,46 @@ pub struct StreamClient {
     throttle: Throttle,
 }
 
+// py beatport_engine @114/: http_send's retry stack (contract §4) - 429/5xx
+// answers wait `RETRY_BASE_WAIT * 2^(attempt-1)` (2/4/8 s), raised by
+// Retry-After when the server names one, de-synchronised by jitter, capped
+// at RETRY_CAP_S. The lane's Throttle spaces requests; this stack rides
+// out the bursts.
+const RETRY_ATTEMPTS: u32 = 4;
+const RETRY_BASE_WAIT: f64 = 2.0;
+const RETRY_CAP_S: f64 = 60.0;
+
+fn retryable_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+/// py `random.uniform(0, 0.8)` - one draw from [0, 0.8). Nanos-derived
+/// (no rand crate); the jitter only needs to de-synchronize retries.
+fn jitter08() -> f64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    ((nanos % 800_000_000) as f64) / 1_000_000_000.0
+}
+
+/// py http_send's wait for one retryable answer: base * 2^(attempt-1),
+/// raised by Retry-After (max - it never lowers the ladder), + jitter,
+/// capped at 60 s. An unparseable Retry-After (HTTP-date, garbage) is
+/// ignored - py's float() raises inside the try and keeps the ladder.
+fn backoff_wait(attempt: u32, hdrs: &[(String, String)]) -> f64 {
+    let mut wait = RETRY_BASE_WAIT * 2f64.powi(attempt as i32 - 1);
+    for (k, v) in hdrs {
+        if k.eq_ignore_ascii_case("retry-after") {
+            if let Ok(f) = v.trim().parse::<f64>() {
+                wait = wait.max(f);
+            }
+            break;
+        }
+    }
+    (wait + jitter08()).min(RETRY_CAP_S)
+}
+
 impl StreamClient {
     /// py ensure_token (no-credentials branch): load, derive expiry from
     /// the raw capture when needed, refresh when expired.
@@ -452,6 +492,50 @@ impl StreamClient {
         h
     }
 
+    /// py http_send @196: the GET with the 429/5xx retry stack. The last
+    /// attempt's answer returns as-is - the caller's status handling takes
+    /// over, exactly like py (a transport failure raises through).
+    fn send_backed(&self, url: &str, refs: &[(&str, &str)]) -> Result<net::Resp, net::NetErr> {
+        for attempt in 1..=RETRY_ATTEMPTS {
+            let resp = self.http.request(&net::Req {
+                method: "GET",
+                url,
+                body: None,
+                content_type: None,
+                headers: refs.to_vec(),
+                cookie: None,
+                no_follow: false,
+            })?;
+            if !retryable_status(resp.status) || attempt == RETRY_ATTEMPTS {
+                return Ok(resp);
+            }
+            std::thread::sleep(std::time::Duration::from_secs_f64(backoff_wait(
+                attempt,
+                &resp.headers,
+            )));
+        }
+        unreachable!("the loop returns on attempt {RETRY_ATTEMPTS}")
+    }
+
+    /// `send_backed` for the binary GET (image_bytes): same stack, same
+    /// Retry-After read off the headers.
+    fn get_bytes_backed(
+        &self,
+        url: &str,
+        refs: &[(&str, &str)],
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), net::NetErr> {
+        for attempt in 1..=RETRY_ATTEMPTS {
+            let (status, hdrs, body) = self.http.get_bytes_hdrs(url, refs)?;
+            if !retryable_status(status) || attempt == RETRY_ATTEMPTS {
+                return Ok((status, hdrs, body));
+            }
+            std::thread::sleep(std::time::Duration::from_secs_f64(backoff_wait(
+                attempt, &hdrs,
+            )));
+        }
+        unreachable!("the loop returns on attempt {RETRY_ATTEMPTS}")
+    }
+
     /// py api_get: 401 + refresh_token -> refresh + retry once; >=400 ->
     /// error; empty body -> {}.
     fn api_get_retried(
@@ -475,7 +559,8 @@ impl StreamClient {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let (status, body) = self.http.get_raw(&url, &refs).map_err(|e| e.to_string())?;
+        let resp = self.send_backed(&url, &refs).map_err(|e| e.to_string())?;
+        let (status, body) = (resp.status, resp.body);
         if status == 401
             && !retried_auth
             && self
@@ -582,13 +667,13 @@ impl StreamClient {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let (status, body) = self
-            .http
-            .get_raw(&url, &refs)
+        let resp = self
+            .send_backed(&url, &refs)
             .map_err(|e| ApiErr {
                 status: 0,
                 detail: e.to_string(),
             })?;
+        let (status, body) = (resp.status, resp.body);
         if status == 401
             && !retried_auth
             && self
@@ -631,8 +716,8 @@ impl StreamClient {
         };
         let bearer = self.bearer();
         for hdrs in [vec![("Authorization", bearer.as_str())], vec![]] {
-            match self.http.get_bytes(&url, &hdrs) {
-                Ok((200, body)) if !body.is_empty() => return Ok(Some(body)),
+            match self.get_bytes_backed(&url, &hdrs) {
+                Ok((200, _, body)) if !body.is_empty() => return Ok(Some(body)),
                 Ok(_) => {}
                 Err(net::NetErr::Transport(e)) => return Err(e),
                 Err(net::NetErr::Status(_, _)) => {}
@@ -1935,6 +2020,39 @@ pub fn match_entry(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn http_send_backoff_math() {
+        let none: Vec<(String, String)> = Vec::new();
+        // base ladder: 2/4/8 s (+ up to 0.8 jitter)
+        for (attempt, base) in [(1u32, 2.0f64), (2, 4.0), (3, 8.0)] {
+            let w = backoff_wait(attempt, &none);
+            assert!(w >= base && w < base + 0.8 + 1e-9, "attempt {attempt}: {w}");
+        }
+        // Retry-After raises (max), never lowers
+        let ra30 = vec![("Retry-After".to_string(), "30".to_string())];
+        assert!(backoff_wait(1, &ra30) >= 30.0);
+        let ra1 = vec![("retry-after".to_string(), "1".to_string())];
+        let w = backoff_wait(3, &ra1);
+        assert!(w >= 8.0 && w < 8.8 + 1e-9);
+        // unparseable (HTTP-date / garbage) ignored - the ladder stands
+        let bad = vec![("Retry-After".to_string(), "Wed, 21 Oct 2026 07:28:00 GMT".to_string())];
+        let w = backoff_wait(2, &bad);
+        assert!(w >= 4.0 && w < 4.8 + 1e-9);
+        // cap: a huge Retry-After still sleeps <= 60 s
+        let ra999 = vec![("Retry-After".to_string(), "999".to_string())];
+        assert!(backoff_wait(3, &ra999) <= RETRY_CAP_S);
+    }
+
+    #[test]
+    fn retryable_statuses() {
+        for s in [429u16, 500, 502, 503, 504] {
+            assert!(retryable_status(s), "{s} must retry");
+        }
+        for s in [200u16, 301, 400, 401, 403, 404, 418, 501] {
+            assert!(!retryable_status(s), "{s} must not retry");
+        }
+    }
 
     fn tmp_dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bpdl_rs_test_{name}_{}", std::process::id()));

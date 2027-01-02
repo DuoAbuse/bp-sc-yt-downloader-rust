@@ -9,6 +9,7 @@ mod bp_auth;
 mod bp_client;
 mod bp_download;
 mod clean;
+mod cli;
 mod config;
 mod download;
 mod download_yt;
@@ -37,12 +38,17 @@ fn main() -> eframe::Result {
         println!("bpdl {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // headless CLI twin (pyw main() @14273: argv non-empty → run_cli)
+    if args.iter().any(|a| a == "--cli") {
+        std::process::exit(cli::run(&args));
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "bpdl {} - Beatport / SoundCloud / YouTube downloader (Rust rewrite)\n\n\
              usage:\n  \
              bpdl              start the GUI\n  \
-             bpdl --version    print version\n\n\
+             bpdl --version    print version\n  \
+             bpdl --cli ...    headless plan twin (see --cli --help)\n\n\
              config: %APPDATA%\\bpdl\\config.json",
             env!("CARGO_PKG_VERSION")
         );

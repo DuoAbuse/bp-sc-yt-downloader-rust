@@ -343,6 +343,14 @@ pub struct App {
     prog_frac: Option<f64>,
     /// Failed tracks from the last run - retryable verbatim.
     failed: Vec<FailedItem>,
+    /// Retry re-routing (pyw `_retry_worker`): the router thread's
+    /// channel, the in-flight guard, and the failed-set snapshot the
+    /// verbatim fallback replays when the router dies.
+    reroute_rx: Option<mpsc::Receiver<matcher::RerouteBatch>>,
+    reroute_busy: bool,
+    reroute_snap: Vec<FailedItem>,
+    /// Post-route quota of the current plan (the confirm stamp's base).
+    plan_quota: Quota,
     /// The candidate inspector's open state (R1): the verdict card's
     /// "candidates" button toggles it; the overlay lists the selected
     /// row's gate `rows` by selection order.
@@ -553,6 +561,10 @@ impl App {
             prog_title: String::new(),
             prog_frac: None,
             failed: Vec::new(),
+            reroute_rx: None,
+            reroute_busy: false,
+            reroute_snap: Vec::new(),
+            plan_quota: Quota::default(),
             insp_open: false,
             asks: Vec::new(),
             ask_choices: Vec::new(),
@@ -673,26 +685,42 @@ impl App {
         self.log("ok", &format!("[plan] {n} weak rejected - SC fallback"));
     }
 
-    /// Verbatim replay of the last run's failures (pyw's failed-row
-    /// retry): the routed rows carry everything the workers need.
+    /// pyw `_on_retry_failed` @13637: the failed set leaves the drain and
+    /// re-enters the router - fresh match, day-rolled quota, pending-WEAKs
+    /// auto-accepted. A dead router thread replays the set verbatim.
     fn retry_failed(&mut self) {
-        let items: Vec<Routed> = self
-            .failed
-            .iter()
-            .filter_map(|f| f.routed.clone())
-            .collect();
+        if self.run_busy || self.reroute_busy {
+            self.log("warn", "[retry] a run is already in flight");
+            return;
+        }
+        if self.failed.is_empty() {
+            return;
+        }
+        self.reroute_snap = std::mem::take(&mut self.failed);
         self.log(
             "info",
-            &format!("[run] retrying {} failed track(s)", items.len()),
+            &format!(
+                "[retry] {} failed track(s) - re-routing",
+                self.reroute_snap.len()
+            ),
         );
+        let (tx, rx) = mpsc::channel();
+        self.reroute_rx = Some(rx);
+        self.reroute_busy = true;
+        let cfg = self.cfg.clone();
+        let items = self.reroute_snap.clone();
+        std::thread::spawn(move || matcher::reroute_failed(&cfg, items, tx));
+    }
+
+    /// Spawn the run thread for a rerouted or verbatim-replayed set (the
+    /// ytdlp guard the old verbatim retry carried).
+    fn launch_rerun(&mut self, source: RunSource) {
         match tools::find_ytdlp() {
             None => self.log(
                 "warn",
                 "[run] yt-dlp not found - the SC/YouTube lane needs it",
             ),
-            Some(ytdlp) => {
-                self.start_run(RunSource::Verbatim(items), ytdlp, tools::find_ffmpeg())
-            }
+            Some(ytdlp) => self.start_run(source, ytdlp, tools::find_ffmpeg()),
         }
     }
 
@@ -866,33 +894,55 @@ impl App {
         });
     }
 
-    /// pyw's quota pill: the demo-limit line when authenticated (py's
-    /// `or "?"` quirk renders a 0/None counter as "?"), plus the reset
-    /// countdown to local midnight; else the not-signed-in line.
+    /// pyw's quota pill, three variants (@11279): the site's rolling-24 h
+    /// meter when a verify/me snapshot says authenticated, the local day
+    /// count when no snapshot exists yet, and the bare not-signed-in line
+    /// when the snapshot does. Both counter variants carry the window
+    /// countdown; the not-signed-in variant has no counters, so no
+    /// countdown.
     fn quota_label(&self) -> String {
-        let Some(q) = self.pro_verified.as_ref().filter(|q| q.authenticated) else {
-            return "PRO: not signed in".to_string();
-        };
-        let fl = |v: i64| if v != 0 { v.to_string() } else { "?".to_string() };
-        let lo = |v: Option<i64>| match v {
-            Some(n) if n != 0 => n.to_string(),
-            _ => "?".to_string(),
-        };
-        let mut s = format!(
-            "PRO demo: {}/{} FLAC \u{00b7} {}/{} downloads (site meter, 24 h)",
-            fl(q.flac_used_today),
-            lo(q.flac_daily_limit),
-            fl(q.used_today),
-            lo(q.daily_limit),
-        );
-        if let Some(ms) = until_midnight_ms() {
-            s += &format!(
-                " \u{00b7} resets in {}h {}m",
-                ms / 3_600_000,
-                (ms % 3_600_000) / 60_000
-            );
+        match self.pro_verified.as_ref() {
+            None => format!(
+                "Local count: {} FLAC \u{00b7} {} AAC today \u{00b7} resets in {}",
+                self.cfg.bp_quota.flac,
+                self.cfg.bp_quota.aac,
+                quota_countdown()
+            ),
+            Some(q) if q.authenticated => {
+                let fl = |v: i64| if v != 0 { v.to_string() } else { "?".to_string() };
+                let lo = |v: Option<i64>| match v {
+                    Some(n) if n != 0 => n.to_string(),
+                    _ => "?".to_string(),
+                };
+                format!(
+                    "PRO demo: {}/{} FLAC \u{00b7} {}/{} downloads (site meter, 24 h) \u{00b7} resets in {}",
+                    fl(q.flac_used_today),
+                    lo(q.flac_daily_limit),
+                    fl(q.used_today),
+                    lo(q.daily_limit),
+                    quota_countdown()
+                )
+            }
+            Some(_) => "PRO: not signed in".to_string(),
         }
-        s
+    }
+}
+
+/// pyw `_quota_countdown` @11328: "window open" at zero, "Xh Ym" / "Xm" /
+/// "<1m" above it - derived from the clock on every paint, never saved
+/// state, so restarts and midnight crossings need no bookkeeping.
+fn quota_countdown() -> String {
+    let Some(ms) = until_midnight_ms() else {
+        return "window open".to_string();
+    };
+    let h = ms / 3_600_000;
+    let m = (ms % 3_600_000) / 60_000;
+    if h > 0 {
+        format!("{h}h {m}m")
+    } else if m > 0 {
+        format!("{m}m")
+    } else {
+        "<1m".to_string()
     }
 }
 
@@ -941,6 +991,8 @@ impl eframe::App for App {
                     }
                     self.routed = b.routed;
                     self.plan = b.plan;
+                    // the confirm stamp's base: post-route quota of this plan
+                    self.plan_quota = b.quota;
                     self.sel = 0;
                     self.accepted = false;
                     self.tab_scroll = 0.0;
@@ -1008,6 +1060,9 @@ impl eframe::App for App {
                 self.failed = res.failed;
                 self.asks = res.asks;
                 self.ask_choices = vec![None; self.asks.len()];
+                // pyw's in-memory quota write (@10818): the run stamped the
+                // day and the pending costs - the pill's local count follows.
+                self.cfg.bp_quota = res.bp_quota;
                 if res.cancelled {
                     self.log("warn", "[run] cancelled");
                 } else if self.failed.is_empty() {
@@ -1016,6 +1071,14 @@ impl eframe::App for App {
                     self.log(
                         "warn",
                         &format!("[run] done - {} track(s) failed", self.failed.len()),
+                    );
+                    // pyw's drain note (@13727): the retry is the way out
+                    self.log(
+                        "warn",
+                        &format!(
+                            "{} track(s) failed - \"Retry failed\" re-routes them through the router (quota may have reset).",
+                            self.failed.len()
+                        ),
                     );
                 }
                 if !self.asks.is_empty() {
@@ -1037,6 +1100,48 @@ impl eframe::App for App {
                 self.run_rx = Some(rx);
                 // keep the strip hot while the run streams
                 ctx.request_repaint();
+            }
+        }
+
+        // ------------------------------------------- reroute worker poll
+        if let Some(rx) = self.reroute_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(b) => {
+                    self.reroute_rx = None;
+                    self.reroute_busy = false;
+                    for (tag, msg) in &b.events {
+                        self.log(tag, msg);
+                    }
+                    self.reroute_snap.clear();
+                    if b.routed.is_empty() {
+                        self.log("info", "[retry] nothing to reroute");
+                    } else {
+                        // pyw's drain: every rerouted row rides the run
+                        // thread, pending-WEAKs already accepted
+                        let n = b.routed.len();
+                        self.launch_rerun(RunSource::Plan {
+                            routed: b.routed,
+                            conf: vec![true; n],
+                            quota_used: b.quota,
+                        });
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint(),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.reroute_rx = None;
+                    self.reroute_busy = false;
+                    // pyw @13712: the router died - replay verbatim
+                    self.log(
+                        "warn",
+                        "[retry] re-route failed (router thread died) - replaying the failed set verbatim",
+                    );
+                    let items = std::mem::take(&mut self.reroute_snap);
+                    self.failed = items.clone();
+                    self.log("info", "[retry] Replay (verbatim fallback).");
+                    let routed: Vec<Routed> =
+                        items.iter().filter_map(|f| f.routed.clone()).collect();
+                    self.launch_rerun(RunSource::Verbatim(routed));
+                }
             }
         }
 
@@ -1625,13 +1730,15 @@ impl CentralPanelish {
                                     ),
                                 );
                             }
+                            // pyw's lazy day-roll at the confirm read: a
+                            // window left open across midnight must not
+                            // confirm against yesterday's counts (the run's
+                            // own write re-stamps the day).
+                            app.cfg.bp_quota.roll();
                             let source = RunSource::Plan {
                                 routed: app.routed.clone(),
                                 conf: app.plan.conf.clone(),
-                                quota_used: Quota {
-                                    flac: app.cfg.bp_quota.flac,
-                                    aac: app.cfg.bp_quota.aac,
-                                },
+                                quota_used: app.plan_quota,
                             };
                             app.start_run(source, ytdlp, tools::find_ffmpeg());
                         }

@@ -36,11 +36,12 @@ use serde_json::{json, Value};
 
 use crate::bp_client::{self, BpCache};
 use crate::config::Config;
+use crate::download::FailedItem;
 use crate::links::{LinkKind, ParsedLink};
 use crate::library::{self, LibraryHit};
 use crate::model::ScEntry;
 use crate::plan::{self, Plan};
-use crate::routing::{self, Policy, Quota, Routed};
+use crate::routing::{self, Policy, Quota, Routed, Source};
 use crate::sc_client::ScClient;
 use crate::tools;
 
@@ -51,6 +52,10 @@ pub struct Batch {
     pub plan: Plan,
     pub routed: Vec<Routed>,
     pub events: Vec<(String, String)>,
+    /// Post-route quota counter (the stamped base + this plan's
+    /// consumption) - pyw's `meta["quota_used"]`: the confirm stamp and
+    /// the retry's metering both ride these numbers.
+    pub quota: Quota,
 }
 
 // --------------------------------------------------------------------------
@@ -554,14 +559,19 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
             plan: Plan::default(),
             routed: Vec::new(),
             events,
+            quota: Quota::default(),
         });
         return;
     }
 
     // ---- search + route (pyw plan_rows loop)
     let pol = Policy::from_cfg(cfg);
-    let mut quota = Quota::default();
+    // pyw consumes `policy["quota_used"]` in place: the meter starts at
+    // the stamped base, so a second plan the same day meters on top of
+    // the first instead of restarting from zero.
+    let mut quota = pol.quota_used;
     let mut cache = BpCache::new();
+    let mut bucket = RateBucket::new(cfg.bp_throttle_s);
     let mut routed: Vec<Routed> = Vec::new();
     let mut searched = 0usize;
     for (i, e) in entries.iter().enumerate() {
@@ -570,6 +580,7 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
         let will_search =
             e.gate.is_none() && !e.title.trim().is_empty() && pol.source_mode != "sc_only";
         let res = if will_search {
+            bucket.wait();
             let mut log = |m: &str| events.push(("info".into(), m.to_string()));
             let r = bp_client::match_entry(cfg, e, &mut cache, Some(&mut log));
             searched += 1;
@@ -659,7 +670,138 @@ pub fn run_batch(cfg: &Config, links: Vec<ParsedLink>, tx: mpsc::Sender<Batch>) 
         plan,
         routed,
         events,
+        quota,
     });
+}
+
+// --------------------------------------------------------------------------
+// Planning throttle (pyw `_RateBucket`, §4)
+// --------------------------------------------------------------------------
+
+/// Minimum spacing between Beatport planning calls. pyw runs three
+/// planning workers under one bucket; the Rust worker is serial, so the
+/// bucket alone gives the site the same cadence either way - every
+/// `match_entry` waits out the spacing before firing.
+pub struct RateBucket {
+    spacing: std::time::Duration,
+    last: Option<std::time::Instant>,
+}
+
+impl RateBucket {
+    pub fn new(spacing_secs: f64) -> Self {
+        Self {
+            spacing: std::time::Duration::from_secs_f64(spacing_secs.max(0.0)),
+            last: None,
+        }
+    }
+
+    /// Block until the spacing since the last call has elapsed.
+    pub fn wait(&mut self) {
+        if let Some(last) = self.last {
+            let elapsed = last.elapsed();
+            if elapsed < self.spacing {
+                std::thread::sleep(self.spacing - elapsed);
+            }
+        }
+        self.last = Some(std::time::Instant::now());
+    }
+}
+
+// --------------------------------------------------------------------------
+// Retry re-routing (pyw `_on_retry_failed` @13637 + `_retry_worker` @13667)
+// --------------------------------------------------------------------------
+
+/// What the reroute thread sends back: the fresh routed rows, the log
+/// lines in order, and the quota the accepted pendings stamp.
+pub struct RerouteBatch {
+    pub routed: Vec<Routed>,
+    pub events: Vec<(String, String)>,
+    pub quota: Quota,
+}
+
+/// The failed set leaves the drain and re-enters the router. The Rust
+/// `Routed` already carries the entry, so recovery needs no re-extract
+/// (pyw re-extracts the SC rows flat - same entries, different plumbing).
+/// A fresh BP cache, the day-rolled quota policy, and every pending-WEAK
+/// accepted up front: the retry IS the confirm moment (the drain has no
+/// conf gate). Rows landing Skip/Wait return in the next window.
+pub fn reroute_failed(cfg: &Config, failed: Vec<FailedItem>, tx: mpsc::Sender<RerouteBatch>) {
+    let mut events: Vec<(String, String)> = Vec::new();
+    let mut log = |m: &str| events.push(("info".into(), m.to_string()));
+
+    // ---- recover the entries (pyw @13645: BP rows keep `r["entry"]`,
+    // SC rows re-extract; a row without entry data is skipped)
+    let mut bp_entries: Vec<ScEntry> = Vec::new();
+    let mut sc_entries: Vec<ScEntry> = Vec::new();
+    let mut skipped = 0usize;
+    for f in &failed {
+        match &f.routed {
+            Some(r) if r.source.is_bp() => bp_entries.push(r.entry.clone()),
+            Some(r) => sc_entries.push(r.entry.clone()),
+            None => skipped += 1,
+        }
+    }
+    log(&format!(
+        "Retrying {} SoundCloud + {} Beatport failed track(s) - re-routing through the router...",
+        sc_entries.len(),
+        bp_entries.len()
+    ));
+
+    // ---- the router pass (pyw `plan_rows` under the retry policy)
+    let pol = Policy::from_cfg(cfg);
+    log(&format!(
+        "Re-routing {} failed track(s) through the router - {}, lane {}, quota flac={} aac={} used",
+        bp_entries.len() + sc_entries.len(),
+        pol.source_mode,
+        pol.bp_lane,
+        pol.quota_used.flac,
+        pol.quota_used.aac,
+    ));
+    let mut quota = pol.quota_used;
+    let mut cache = BpCache::new();
+    let mut bucket = RateBucket::new(cfg.bp_throttle_s);
+    let mut routed: Vec<Routed> = Vec::new();
+    for (i, e) in bp_entries.iter().chain(sc_entries.iter()).enumerate() {
+        let idx = format!("{:03}", i + 1);
+        let will_search =
+            e.gate.is_none() && !e.title.trim().is_empty() && pol.source_mode != "sc_only";
+        let res = if will_search {
+            bucket.wait();
+            Some(bp_client::match_entry(cfg, e, &mut cache, Some(&mut log)))
+        } else {
+            None
+        };
+        // pyw routes under the policy's own auto_weak (pendings stay
+        // pending), then the drain accepts every one - the retry IS the
+        // confirm moment.
+        let r = routing::route_one(&pol, &idx, e, res.as_ref(), &mut quota, pol.auto_weak);
+        if r.pending_confirm {
+            // pyw @13684: the accepted pending's cost rides the stamp
+            quota.flac += r.quota_cost.flac;
+            quota.aac += r.quota_cost.aac;
+            log(&format!("Retry: pending-WEAK row {} accepted - Beatport.", idx));
+        }
+        routed.push(r);
+    }
+
+    // ---- summary (pyw @13704)
+    let bp_n = routed.iter().filter(|r| r.source.is_bp()).count();
+    let sc_n = routed.len() - bp_n;
+    let mut s = format!("Retry re-routed: {bp_n} Beatport + {sc_n} SoundCloud");
+    if skipped > 0 {
+        s += &format!(", {skipped} skipped");
+    }
+    let waiting = routed
+        .iter()
+        .filter(|r| matches!(r.source, Source::Skip | Source::Wait))
+        .count();
+    if waiting > 0 {
+        let day = (chrono::Local::now() + chrono::Duration::days(1)).format("%Y-%m-%d");
+        s += &format!(", {waiting} waiting (day {day})");
+    }
+    log(&s);
+
+    let _ = tx.send(RerouteBatch { routed, events, quota });
 }
 
 #[cfg(test)]

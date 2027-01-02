@@ -1337,7 +1337,7 @@ mod tests {
 
     #[test]
     fn merge_pin_wins_over_fresh_match() {
-        let mut r = routed_basic(); // BpFlac / Exact / chosen 9999
+        let r = routed_basic(); // BpFlac / Exact / chosen 9999
         let mut pins = HashMap::new();
         pins.insert(
             r.entry.url.clone(),

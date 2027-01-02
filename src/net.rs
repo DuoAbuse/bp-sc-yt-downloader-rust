@@ -171,6 +171,39 @@ impl Http {
         }
     }
 
+    /// GET -> (status, headers, raw bytes). `get_bytes`'s contract plus the
+    /// response headers kept: beatport_engine's http_send retry stack needs
+    /// Retry-After off binary answers too (image_bytes).
+    pub fn get_bytes_hdrs(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), NetErr> {
+        use std::io::Read as _;
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.call() {
+            Ok(resp) => {
+                let status = resp.status();
+                let hdrs = resp_headers(&resp);
+                let mut body = Vec::new();
+                match resp.into_reader().read_to_end(&mut body) {
+                    Ok(_) => Ok((status, hdrs, body)),
+                    Err(e) => Err(NetErr::Transport(e.to_string())),
+                }
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let hdrs = resp_headers(&resp);
+                let mut body = Vec::new();
+                let _ = resp.into_reader().read_to_end(&mut body);
+                Ok((code, hdrs, body))
+            }
+            Err(e) => Err(NetErr::Transport(e.to_string())),
+        }
+    }
+
     pub fn get_text(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, NetErr> {
         let (status, body) = self.send(url, headers)?;
         if status >= 400 {
@@ -192,8 +225,9 @@ impl Http {
     /// Non-2xx is NOT an error (same contract as `get_raw`) — the caller
     /// reads `status`.
     ///
-    /// Deviation from the py `http_send`: no 429/5xx retry loop here; the
-    /// login dance wraps this with its own retry when it needs one.
+    /// Deviation from the py `http_send`: no 429/5xx retry loop here -
+    /// `bp_client::StreamClient::send_backed` wraps this with the engine's
+    /// retry stack (the login dance carries its own when it needs one).
     pub fn request(&self, req: &Req<'_>) -> Result<Resp, NetErr> {
         let agent = if req.no_follow { &self.no_follow } else { &self.agent };
         let built = agent.request(req.method, req.url);

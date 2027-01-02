@@ -105,6 +105,9 @@ pub struct RunResult {
     pub failed: Vec<FailedItem>,
     /// Uncensor chooser asks from the tidy tail (empty when interrupted).
     pub asks: Vec<AskItem>,
+    /// The quota counters the run stamped at confirm (pyw writes the same
+    /// value into its in-memory cfg - the pill's local count must follow).
+    pub bp_quota: BpQuota,
 }
 
 /// One failed track. `routed` carries everything a verbatim retry needs (the
@@ -145,6 +148,11 @@ pub fn run(
     ctl: &RunCtl,
     tx: Sender<RunMsg>,
 ) -> RunResult {
+    // A window left open across midnight must not carry yesterday's
+    // counters into a Verbatim retry's base (pyw rolls at every policy
+    // read; the confirm write re-stamps the day either way).
+    let mut base = cfg.clone();
+    base.bp_quota.roll();
     let (routed, conf, quota_base) = match &source {
         RunSource::Plan {
             routed,
@@ -155,8 +163,8 @@ pub fn run(
             v.clone(),
             vec![true; v.len()],
             Quota {
-                flac: cfg.bp_quota.flac,
-                aac: cfg.bp_quota.aac,
+                flac: base.bp_quota.flac,
+                aac: base.bp_quota.aac,
             },
         ),
     };
@@ -176,7 +184,7 @@ pub fn run(
         }
     }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let mut scfg = cfg.clone();
+    let mut scfg = base;
     scfg.bp_quota = BpQuota {
         flac: quota_base.flac + qsum.flac,
         aac: quota_base.aac + qsum.aac,
@@ -240,6 +248,7 @@ pub fn run(
         cancelled,
         failed,
         asks,
+        bp_quota: scfg.bp_quota.clone(),
     };
     let _ = tx.send(RunMsg::Finished(result.clone()));
     result

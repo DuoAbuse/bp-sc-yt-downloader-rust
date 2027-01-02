@@ -18,6 +18,22 @@ pub struct BpQuota {
     pub day: String,
 }
 
+impl BpQuota {
+    /// pyw's lazy day-roll (load_cfg @5746, `_router_policy` @7592,
+    /// `_router_policy_cfg`): a session left open across local midnight must
+    /// not plan (or re-route a retry) against yesterday's counts - F5's
+    /// retry-next-day semantics live in this roll. A new calendar day zeroes
+    /// both counters and stamps the new day; the same day is a no-op.
+    pub fn roll(&mut self) {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        if self.day != today {
+            self.flac = 0;
+            self.aac = 0;
+            self.day = today;
+        }
+    }
+}
+
 /// A playlist the user pasted into the rail. `title` and `count` stay
 /// empty/zero until the first plan fills them in (the matcher knows the
 /// set title from the flat extraction); the url is the dedup key.
@@ -60,6 +76,8 @@ pub struct Config {
     pub beatport_aac_256: bool,
     pub beatport_only: bool,
     pub overflow: String,      // sc | aac | wait
+    /// Router source mode (R4-C CLI knob; the GUI keeps "auto").
+    pub source_mode: String,   // auto | bp_first | sc_only | bp_only
     pub duration_tol_s: f64,
     pub bp_throttle_s: f64,
     pub beatport_redo_flac: bool,
@@ -107,6 +125,7 @@ impl Default for Config {
             beatport_aac_256: false,
             beatport_only: false,
             overflow: "sc".into(),
+            source_mode: "auto".into(),
             duration_tol_s: 10.0,
             bp_throttle_s: 0.5,
             beatport_redo_flac: false,
@@ -137,13 +156,15 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        match std::fs::read_to_string(Self::path()) {
+        let mut cfg = match std::fs::read_to_string(Self::path()) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
                 eprintln!("bpdl: bad config ({e}); using defaults");
                 Self::default()
             }),
             Err(_) => Self::default(),
-        }
+        };
+        cfg.bp_quota.roll();
+        cfg
     }
 
     pub fn save(&self) {
@@ -154,5 +175,28 @@ impl Config {
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(&p, s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roll_same_day_keeps_counts() {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut q = BpQuota { flac: 3, aac: 7, day: today };
+        q.roll();
+        assert_eq!((q.flac, q.aac), (3, 7));
+    }
+
+    #[test]
+    fn roll_new_day_zeroes_and_stamps() {
+        // A day that can never be today on any machine running the suite.
+        let mut q = BpQuota { flac: 9, aac: 50, day: "1999-01-01".into() };
+        q.roll();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        assert_eq!((q.flac, q.aac), (0, 0));
+        assert_eq!(q.day, today);
     }
 }
