@@ -1385,4 +1385,72 @@ mod tests {
         assert!(sc_asks_edit("Song (Radio Edit)"));
         assert!(!sc_asks_edit("Song (Extended Mix)"));
     }
+
+    // --- 2027-01-02 m4a run: gate characterizations for the two rows that
+    // landed on SC although the engine pool held the exact recording. ---
+
+    /// Row 010: SC "Samuel Moriero - WATCH OUT (Extended Mix)  FREE DL"
+    /// (204.05 s) vs the engine's single row (Samuel Moriero / Extended Mix /
+    /// 204 s, TIER_2_EXACT_STRUCTURED). Same act, same edit, 0.05 s apart —
+    /// the gate must call this Exact. A regression here is an m4a row again.
+    #[test]
+    fn watch_out_same_act_same_edit_is_exact() {
+        let e = ScEntry {
+            title: "Samuel Moriero - WATCH OUT (Extended Mix)  FREE DL".into(),
+            artist: "Samuel Moriero".into(),
+            author: "Samuel Moriero".into(),
+            duration: Some(204.05),
+            ..Default::default()
+        };
+        let r = gate(
+            &e,
+            &[row(
+                "ti_1",
+                "WATCH OUT",
+                "Extended Mix",
+                "Samuel Moriero",
+                Some(204.0),
+            )],
+            Some(204.05),
+        );
+        assert_eq!(r.tier, MatchTier::Exact, "reason: {}", r.reason);
+    }
+
+    /// Row 003: SC "Vlace & KSN | Hurt You" (300.046 s) with the artist field
+    /// carrying the UPLOADER ("Kobosil"), vs the engine's exact row (Vlace, KSN
+    /// / Original Mix / 300 s — duration 0.046 s apart). Identity and duration
+    /// both pass, but the credit names the uploader, which sits in no
+    /// candidate's artist/title/mix, so the artist gate empties the pool
+    /// before tier_of ever sees the row — NONE, "artist credit absent from
+    /// every candidate".
+    #[test]
+    fn hurt_you_uploader_credit_empties_pool() {
+        let e = ScEntry {
+            title: "Vlace & KSN | Hurt You".into(),
+            artist: "Kobosil".into(),
+            author: "Kobosil".into(),
+            duration: Some(300.046),
+            ..Default::default()
+        };
+        let r = gate(
+            &e,
+            &[
+                row("ti_1", "Hurt You", "Original Mix", "Vlace, KSN", Some(300.0)),
+                row(
+                    "ti_2",
+                    "Hurt You",
+                    "Extended Mix",
+                    "AN21, Aname, Lya Adams",
+                    Some(330.0),
+                ),
+            ],
+            Some(300.046),
+        );
+        assert_eq!(r.tier, MatchTier::None, "reason: {}", r.reason);
+        assert!(
+            r.reason.contains("artist credit absent"),
+            "reason: {}",
+            r.reason
+        );
+    }
 }
